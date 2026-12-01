@@ -113,3 +113,90 @@ parser:
   vague_words: [strong, weak, big, small, near, around, about, roughly, approximately, sharp, sharply, huge, significant, decent, good, bad]
 
 stages: [draft, replay, paper, live, retired]
+
+supabase:
+  url: https://cgrtawaonjsmckrouugo.supabase.co   # public; the service key is GitHub secret SUPABASE_SERVICE_ROLE_KEY
+
+# Paper fills: next tick after the signal, then this slippage against us.
+paper_broker:
+  slippage_bps: { equity: 2, future: 1, option: 10 }
+  fill_on: next_tick
+
+# Charges per fill. Source: fyers.in/charges-list (generated 2026-11-30) incl. Budget 2026 STT from 1 Apr 2026.
+# pct values are % of turnover (price x qty; options = premium turnover). per_crore values are rupees per Rs 1 crore.
+costs:
+  gst_pct: 18                         # on brokerage + exchange + clearing + SEBI + IPFT
+  sebi_per_crore: 10
+  ipft_per_crore: { equity: 10, future: 10, option: 50 }   # Fyers support article (Apr 2026); charges list shows 0.01 — the larger is used
+  brokerage:
+    equity_intraday: { flat: 20, pct: 0.03 }   # lower of the two, per executed order
+    equity_delivery: { flat: 20, pct: 0.3 }
+    future:          { flat: 20, pct: 0.03 }
+    option:          { flat: 20, pct: null }   # flat
+  stt_pct:                            # side: buy | sell | both
+    equity_delivery: { pct: 0.1,   side: both }
+    equity_intraday: { pct: 0.025, side: sell }
+    future:          { pct: 0.05,  side: sell }
+    option:          { pct: 0.15,  side: sell }
+  exchange_pct:
+    NSE: { equity: 0.0030699, future: 0.0018299, option: 0.0355299 }
+    BSE: { equity: 0.00375,   future: 0.0,       option: { SENSEX: 0.0325, BANKEX: 0.0325, SENSEX50: 0.005, stock: 0.005 } }
+  clearing_pct: { equity: 0, future: 0.0005, option: 0.009 }
+  stamp_pct_buy: { equity_delivery: 0.015, equity_intraday: 0.003, future: 0.002, option: 0.003 }
+
+# Margin estimate for the "margin used <= X% of capital" check. An approximation of SPAN+exposure,
+# not exchange data — tune to the broker's margin calculator.
+margin_estimate:
+  future_pct_of_notional: { index: 12, stock: 20 }
+  short_option_pct_of_underlying_notional: { index: 12, stock: 20 }
+  equity_intraday_pct: 20
+  equity_delivery_pct: 100
+
+reference:
+  ban_list_url: https://nsearchives.nseindia.com/content/fo/fo_secban.csv
+  ban_list_required: true             # if today's ban list can't be loaded, no new stock F&O entries
+  equity_series: { NSE: [EQ, BE], BSE: [A, B, T, X, XT, Z] }
+  # Symbol-master JSON field names. Each is a list of candidates, first match wins; the loader
+  # records which one it used. Confirm against the probe's symbol_masters field list.
+  fields:
+    underlying: [underSym, underlying, symbol]
+    expiry: [expiryDate, expiry]
+    strike: [strikePrice, strike]
+    right: [optType, optionType]
+    lot_size: [minLotSize, lotSize, lot_size]
+    tick_size: [tickSize, tick_size]
+  # Sector index for sector_index(sym): first index (in this order) that lists the stock wins.
+  sector_indices:
+    - { symbol: NSE:NIFTYBANK-INDEX,    csv: https://niftyindices.com/IndexConstituent/ind_niftybanklist.csv }
+    - { symbol: NSE:NIFTYIT-INDEX,      csv: https://niftyindices.com/IndexConstituent/ind_niftyitlist.csv }
+    - { symbol: NSE:NIFTYAUTO-INDEX,    csv: https://niftyindices.com/IndexConstituent/ind_niftyautolist.csv }
+    - { symbol: NSE:NIFTYMETAL-INDEX,   csv: https://niftyindices.com/IndexConstituent/ind_niftymetallist.csv }
+    - { symbol: NSE:NIFTYPHARMA-INDEX,  csv: https://niftyindices.com/IndexConstituent/ind_niftypharmalist.csv }
+    - { symbol: NSE:NIFTYFMCG-INDEX,    csv: https://niftyindices.com/IndexConstituent/ind_niftyfmcglist.csv }
+    - { symbol: NSE:NIFTYENERGY-INDEX,  csv: https://niftyindices.com/IndexConstituent/ind_niftyenergylist.csv }
+    - { symbol: NSE:NIFTYREALTY-INDEX,  csv: https://niftyindices.com/IndexConstituent/ind_niftyrealtylist.csv }
+    - { symbol: NSE:NIFTYMEDIA-INDEX,   csv: https://niftyindices.com/IndexConstituent/ind_niftymedialist.csv }
+    - { symbol: NSE:NIFTYPSUBANK-INDEX, csv: https://niftyindices.com/IndexConstituent/ind_niftypsubanklist.csv }
+
+# Fields read from Fyers data-socket SymbolUpdate messages (candidates, first match wins).
+feed_fields:
+  ltp: [ltp]
+  volume_today: [vol_traded_today, volume]
+  vwap: [avg_trade_price, atp]
+  day_open: [open_price]
+  day_high: [high_price]
+  day_low: [low_price]
+  prev_close: [prev_close_price]
+  oi: [oi, open_interest]
+  lower_circuit: [lower_ckt, lower_circuit]
+  upper_circuit: [upper_ckt, upper_circuit]
+  ts: [exch_feed_time, last_traded_time]
+
+engine:
+  history_days_1m: 5
+  history_days_1d: 400
+  control_poll_seconds: 1
+  heartbeat_seconds: 5
+  last_price_flush_seconds: 30
+  pnl_point_seconds: 60
+  tape_events_kept: 50

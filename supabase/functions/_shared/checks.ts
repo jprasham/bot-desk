@@ -132,6 +132,8 @@ export function checkRule(rule: Rule, ruleText: string, cfg: DeskConfig, uni: Un
     if (toMin(w1) >= toMin(x.square_off)) red("window_after_square_off", "/window/entries", `entries close at ${w1}, not before square-off ${x.square_off}`);
     if (toMin(x.square_off) > close) red("square_off_hours", "/exit/square_off", "square-off is after market close");
   }
+  if (rule.side === "both")
+    red("side_both", "/side", "one rule trades one direction — save a long bot and a short bot instead of 'both'");
   for (const reg of rule.regimes) {
     const sides = cfg.regimes[reg]?.sides ?? [];
     const ok = rule.side === "both" ? sides.length > 0 : sides.includes(rule.side);

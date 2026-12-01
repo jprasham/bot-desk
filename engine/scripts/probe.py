@@ -290,6 +290,7 @@ def main():
         picks = pick_instruments(sm["masters"], ltp.get(idx["nifty"]), ltp.get(idx["sensex"])) if sm else {"equity": "NSE:RELIANCE-EQ"}
         report["picks"] = picks
         quotes(fy, list(picks.values()))
+        quotes(fy, [x["symbol"] for x in config.load()["reference"]["sector_indices"]])   # confirm sector index tickers
         history(fy, picks["equity"])
         option_chain(fy, idx["nifty"])
         websocket(creds, toks.access_token, list(picks.values()) + [idx["nifty"], idx["sensex"]], args.ws_seconds)

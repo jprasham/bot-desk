@@ -1,0 +1,774 @@
+"""The paper-trading engine. One code path for live and replay: feed it ticks + clock time.
+
+Order of work on every tick:  bad-tick filter -> bars -> pending fills -> exits (stop/target/trail).
+Every timer step (≤1 s):        controls, minute roll -> entries on bar close, time stops / square-off,
+                                ladder, feed staleness, heartbeat, P&L points, price flush.
+"""
+from __future__ import annotations
+
+import itertools
+import math
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta, timezone
+
+from botdesk.broker import Fill, Order, PaperBroker
+from botdesk.contracts import Contract, Resolver
+from botdesk.evaluator import Evaluator
+from botdesk.indicators import Indicators, bs_delta, implied_vol
+from botdesk.market import Market, hhmm_to_secs, ist_day_start
+from botdesk.risk import BotState, DeskView, EntryRequest, check_entry
+
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
+# Fields kept in the daily tick file — enough for a replay to see exactly what the live run saw.
+TICK_FIELDS = ("volume_today", "oi", "vwap", "day_open", "day_high", "day_low", "prev_close", "lower_circuit", "upper_circuit")
+_group_ids = itertools.count(1)
+
+
+def iso(ts: int) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat()
+
+
+def ist_hhmm(ts: int) -> str:
+    return datetime.fromtimestamp(ts, IST_TZ).strftime("%H:%M")
+
+
+@dataclass
+class Target:
+    underlying: str
+    exchange: str
+    type: str
+    contracts: list[Contract]               # equity/future: 1; option: legs (re-resolved at entry)
+    spot: str
+
+    @property
+    def sym(self) -> str | None:
+        return self.contracts[0].symbol if self.contracts else None
+
+
+@dataclass
+class Bot:
+    id: str
+    name: str
+    version: int
+    rule: dict
+    enabled: bool
+    state: BotState = field(default_factory=BotState)
+    targets: list[Target] = field(default_factory=list)
+    realized: float = 0.0                    # today, net of costs
+
+
+@dataclass
+class Group:
+    id: str
+    bot_id: str
+    underlying: str
+    side: str
+    legs: dict                               # symbol -> {"qty", "avg", "segment", "exchange", "lot_size", "open": bool}
+    entry_ts: int
+    entry_day: str
+    best_pnl_pct: float = 0.0
+    exiting: str | None = None               # exit reason once exit orders are out
+    signal_id: int | None = None
+
+
+class Engine:
+    def __init__(self, cfg: dict, store, session_day: str, run_name: str = "paper", quote_fn=None, subscribe_fn=None):
+        self.cfg, self.store, self.day, self.run = cfg, store, session_day, run_name
+        self.quote_fn, self.subscribe_fn = quote_fn, subscribe_fn
+        s = cfg["session"]
+        self.open_secs, self.close_secs = hhmm_to_secs(s["market_open"]), hhmm_to_secs(s["market_close"])
+        self.now = 0
+        self.market = Market(s["market_open"])
+        self.sector: dict = {}
+        self.ind = Indicators(self.market, now=lambda: self.now, sector_of=self._sector_of, option_info=self._option_info,
+                              pcr=lambda sym: None, spot_of=self._spot_of,
+                              risk_free=cfg.get("options_model", {}).get("risk_free_pct", 6.5) / 100,
+                              market_open_secs=self.open_secs)
+        self.ev = Evaluator(self.ind, cfg["fyers"]["index_symbols"])
+        self.broker = PaperBroker(cfg["paper_broker"]["slippage_bps"], cfg)
+        self.bots: dict[str, Bot] = {}
+        self.groups: dict[str, Group] = {}
+        self.contract_info: dict[str, Contract] = {}
+        self.controls: dict = {}
+        self.halted: str | None = None
+        self.lot_cap: int | None = None
+        self.ban: set | None = None
+        self.last_tick_any = 0
+        self.feed_ok = True
+        self.suspect: dict = {}
+        self.last_eval_state: dict = {}
+        self.timers = {"controls": 0, "heartbeat": 0, "pnl": 0, "prices": 0, "strategies": 0}
+        self.closed_bars: list = []
+        self.tick_log: list = []
+        self.resolver: Resolver | None = None
+        self.past = {"week": 0.0, "month": 0.0}
+
+    # ================================================================== setup
+    def start(self, now: int) -> None:
+        self.now = now
+        self.controls = self.store.load_controls()
+        self.sector = self.store.load_sector_map()
+        self.ban = self.store.load_ban_list(self.day)
+        strategies = [s for s in self.store.load_strategies(self.day) if s["stage"] in ("paper", "live")]
+        names = sorted({u for s in strategies for u in s["rule"]["instrument"]["underlyings"]})
+        rows = self.store.load_instruments(names)
+        for r in rows:
+            if r.get("expiry") and not r.get("expiry_ts"):
+                r["expiry_ts"] = int(datetime.fromisoformat(r["expiry"]).replace(hour=15, minute=30, tzinfo=IST_TZ).timestamp())
+        self.resolver = Resolver(rows, self.cfg["fyers"]["index_underlyings"])
+        states = self.store.load_bot_states(self.day)
+        for s in strategies:
+            bot = Bot(s["strategy_id"], s["name"], s["version"], s["rule"], s["enabled"])
+            st = states.get(bot.id)
+            if st:
+                bot.state = BotState(**{k: st[k] for k in BotState.__dataclass_fields__ if k in st})
+                bot.realized = float(st.get("realized", 0.0))
+            bot.targets = self._targets(bot)
+            if not bot.enabled:
+                bot.state.status = "off"
+            self.bots[bot.id] = bot
+        self._restore_positions()
+        self.past = self.store.realized_since(*self._week_month_start())
+        self._apply_period_ladder()
+        self._subscribe()
+        self.event("system", f"{self.run} run started — {len(self.bots)} bot(s), {len(self.groups)} open trade(s) restored")
+
+    def _week_month_start(self):
+        d = datetime.fromisoformat(self.day)
+        return (d - timedelta(days=d.weekday())).date().isoformat(), d.replace(day=1).date().isoformat()
+
+    def _targets(self, bot: Bot) -> list[Target]:
+        ins, out = bot.rule["instrument"], []
+        for u in ins["underlyings"]:
+            spot = self.resolver.spot(u, ins["exchange"])
+            if ins["type"] == "equity":
+                c = self.resolver.equity(u, ins["exchange"])
+                cs = [c] if c else []
+            elif ins["type"] == "future":
+                c = self.resolver.future(u, ins["exchange"], self._future_expiry(u, ins))
+                cs = [c] if c else []
+            else:
+                cs = []                                  # resolved once the spot has a price
+            if ins["type"] != "option" and not cs:
+                self.event("warn", f"{bot.name}: no {ins['type']} contract for {u} today — skipped", bot.id, level="warn")
+                continue
+            for c in cs:
+                self.contract_info[c.symbol] = c
+            out.append(Target(u, ins["exchange"], ins["type"], cs, spot))
+        return out
+
+    def _future_expiry(self, u: str, ins: dict) -> str:
+        which = ins.get("future_expiry", "near")
+        roll = self.cfg["instruments"]["future"].get("roll_days_before_expiry")
+        if which == "near" and roll:
+            near = self.resolver.future(u, ins["exchange"], "near")
+            if near and near.expiry and self._trading_days_until(near.expiry) <= roll:
+                return "next"
+        return which
+
+    def _trading_days_until(self, expiry: str) -> int:
+        d, e, n = datetime.fromisoformat(self.day).date(), datetime.fromisoformat(expiry).date(), 0
+        while d < e:
+            d += timedelta(days=1)
+            n += d.weekday() < 5
+        return n
+
+    def _restore_positions(self) -> None:
+        for p in self.store.load_positions():
+            det = p.get("detail") or {}
+            gid = det.get("group") or f"g{next(_group_ids)}"
+            g = self.groups.get(gid)
+            if not g:
+                g = Group(gid, p["strategy_id"], det.get("underlying"), det.get("side", "long"), {},
+                          det.get("entry_ts", self.now), det.get("entry_day", self.day), det.get("best_pnl_pct", 0.0))
+                self.groups[gid] = g
+            g.legs[p["symbol"]] = {"qty": int(p["qty"]), "avg": float(p["avg_price"]), "segment": det.get("segment"),
+                                   "exchange": det.get("exchange", "NSE"), "lot_size": det.get("lot_size", 1), "open": True}
+            if det.get("contract"):
+                self.contract_info[p["symbol"]] = Contract(**det["contract"])
+
+    def _subscribe(self) -> None:
+        syms = set()
+        for b in self.bots.values():
+            for t in b.targets:
+                syms.add(t.spot)
+                syms.update(c.symbol for c in t.contracts)
+                sec = self.sector.get(t.underlying)
+                if sec:
+                    syms.add(sec)
+        for g in self.groups.values():
+            syms.update(g.legs)
+            if g.legs:
+                c = self.contract_info.get(next(iter(g.legs)))
+                if c:
+                    syms.add(c.spot)
+        refs = self.cfg["fyers"]["index_symbols"]
+        for b in self.bots.values():
+            for r in _refs(b.rule):
+                syms.add(refs.get(r, r) if r not in ("sym", "underlying") else None)
+        syms.discard(None)
+        limit = self.cfg["fyers"]["limits"][self.cfg["fyers"]["plan"]]["ws_symbols"]
+        if len(syms) > limit:
+            self.event("warn", f"{len(syms)} symbols needed but the Fyers plan allows {limit}; extra symbols dropped", level="warn")
+            syms = set(sorted(syms)[:limit])
+        self.subscribed = syms
+        if self.subscribe_fn:
+            self.subscribe_fn(sorted(syms))
+
+    # ================================================================== helpers for indicators
+    def _sector_of(self, sym: str) -> str | None:
+        c = self.contract_info.get(sym)
+        name = c.underlying if c else sym.split(":")[-1].split("-")[0]
+        return self.sector.get(name)
+
+    def _spot_of(self, sym: str) -> str | None:
+        c = self.contract_info.get(sym)
+        return c.spot if c else None
+
+    def _option_info(self, sym: str) -> dict | None:
+        c = self.contract_info.get(sym)
+        if not c or c.type != "option" or not c.expiry_ts:
+            return None
+        return {"strike": c.strike, "right": c.right, "expiry_ts": c.expiry_ts}
+
+    def ltp(self, sym: str) -> float | None:
+        d = self.market.data.get(sym)
+        return d.snap.get("ltp") if d else None
+
+    # ================================================================== events / logging
+    def event(self, kind: str, message: str, strategy_id: str | None = None, symbol: str | None = None,
+              pnl: float | None = None, level: str = "info", data: dict | None = None) -> None:
+        self.store.insert_event({"ts": iso(self.now or 0), "kind": kind, "level": level, "strategy_id": strategy_id,
+                                 "symbol": symbol, "message": message, "pnl_inr": pnl, "data": data})
+
+    # ================================================================== ticks
+    def on_tick(self, symbol: str, ts: int, f: dict) -> None:
+        ltp = f.get("ltp")
+        if ltp is None or ltp <= 0:
+            return
+        self.now = max(self.now, ts)
+        if not self._tick_ok(symbol, ltp):
+            return
+        self.tick_log.append((ts, symbol, ltp, *(f.get(k) for k in TICK_FIELDS)))
+        snap = {k: f.get(k) for k in ("vwap", "day_open", "day_high", "day_low", "prev_close", "oi", "lower_circuit", "upper_circuit")}
+        for s, bar in [(symbol, b) for b in self.market.on_tick(symbol, ts, ltp, f.get("volume_today"), **snap)]:
+            self.closed_bars.append((s, bar))
+        self.last_tick_any = ts
+        for fill in self.broker.on_tick(symbol, ts, ltp):
+            self._on_fill(fill)
+        self._check_price_exits(symbol)
+        for b in self.bots.values():
+            if b.rule["entry"]["evaluate"] == "on_tick":
+                for t in b.targets:
+                    if symbol in (t.sym, t.spot):
+                        self._try_entry(b, t)
+
+    def _tick_ok(self, symbol: str, ltp: float) -> bool:
+        pct = self.cfg["session"].get("bad_tick_filter_pct")
+        d = self.market.data.get(symbol)
+        if not pct or not d or not d.minute:
+            return True
+        ref = d.minute[-1]
+        base = (ref.h + ref.l + ref.c) / 3
+        if abs(ltp / base - 1) * 100 <= pct:
+            self.suspect.pop(symbol, None)
+            return True
+        prev = self.suspect.get(symbol)
+        if prev and abs(ltp / prev - 1) * 100 <= pct:       # a second print near the first confirms the move
+            self.suspect.pop(symbol, None)
+            return True
+        self.suspect[symbol] = ltp
+        return False
+
+    # ================================================================== timer
+    def on_timer(self, now: int) -> None:
+        self.now = max(self.now, now)
+        e = self.cfg["engine"]
+        if now - self.timers["controls"] >= e["control_poll_seconds"]:
+            self.timers["controls"] = now
+            self._poll_controls()
+        if now - self.timers["strategies"] >= 10:
+            self.timers["strategies"] = now
+            self._poll_enabled()
+        for s, bar in self.market.roll(now):
+            self.closed_bars.append((s, bar))
+        if self.closed_bars:
+            self._on_bars_closed(now)
+        self._check_time_exits()
+        self._ladder()
+        self._feed_watch(now)
+        if now - self.timers["heartbeat"] >= e["heartbeat_seconds"]:
+            self.timers["heartbeat"] = now
+            self.store.update_engine_status({"run_name": self.run, "session_date": self.day, "heartbeat_at": iso(now),
+                                             "feed_ok": self.feed_ok, "last_tick_at": iso(self.last_tick_any) if self.last_tick_any else None,
+                                             "token_ok": True, "ws_symbols": len(getattr(self, "subscribed", [])),
+                                             "ws_limit": self.cfg["fyers"]["limits"][self.cfg["fyers"]["plan"]]["ws_symbols"],
+                                             "message": self.halted or "running"})
+        if now - self.timers["pnl"] >= e["pnl_point_seconds"]:
+            self.timers["pnl"] = now
+            self._pnl_points()
+        if now - self.timers["prices"] >= e["last_price_flush_seconds"]:
+            self.timers["prices"] = now
+            rows = [{"symbol": s, "ltp": d.snap["ltp"], "ts": iso(d.snap["ts"])} for s, d in self.market.data.items() if "ltp" in d.snap]
+            self.store.upsert_last_prices(rows)
+
+    def _in_market(self, now: int) -> bool:
+        t = now - ist_day_start(now)
+        return self.open_secs <= t < self.close_secs
+
+    def _feed_watch(self, now: int) -> None:
+        if not self._in_market(now) or not self.last_tick_any:
+            return
+        stale = now - self.last_tick_any > self.cfg["session"]["feed_stale_seconds"]
+        if stale and self.feed_ok:
+            self.feed_ok = False
+            self.event("feed", f"feed silent for {now - self.last_tick_any}s — no new entries", level="error")
+        elif not stale and not self.feed_ok:
+            self.feed_ok = True
+            self.event("feed", "feed back — entries resume")
+
+    # ================================================================== bars -> entries / exit conditions
+    def _on_bars_closed(self, now: int) -> None:
+        rows = [{"symbol": s, "ts": iso(b.t), "o": b.o, "h": b.h, "l": b.l, "c": b.c, "v": b.v, "oi": b.oi}
+                for s, b in self.closed_bars]
+        self.closed_bars = []
+        self.store.upsert_bars(rows)
+        minute_end = now // 60 * 60
+        for b in self.bots.values():
+            tf = b.rule["entry"]["timeframe"]
+            n = 1440 if tf == "1d" else int(tf[:-1]) * (60 if tf.endswith("h") else 1)
+            since_open = (minute_end - (ist_day_start(minute_end) + self.open_secs)) // 60
+            if b.rule["entry"]["evaluate"] == "on_bar_close" and (n == 1 or (since_open > 0 and since_open % n == 0)):
+                for t in b.targets:
+                    self._try_entry(b, t)
+        for g in list(self.groups.values()):
+            bot = self.bots.get(g.bot_id)
+            cond = bot and bot.rule["exit"].get("condition")
+            if cond and not g.exiting:
+                t = next((t for t in bot.targets if t.underlying == g.underlying), None)
+                binding = {"sym": next(iter(g.legs)), "underlying": t.spot if t else None}
+                if self.ev.cond(cond, binding):
+                    self._exit_group(g, "rule")
+
+    def _window_open(self, rule: dict) -> bool:
+        a, b = rule["window"]["entries"]
+        now = ist_hhmm(self.now)
+        return a <= now < b
+
+    def _try_entry(self, bot: Bot, t: Target) -> None:
+        if not bot.enabled or bot.state.status == "off" or not self._in_market(self.now) or not self._window_open(bot.rule):
+            return
+        if any(g.bot_id == bot.id and g.underlying == t.underlying for g in self.groups.values()):
+            return
+        rule = bot.rule
+        if t.type == "option":
+            legs = self._resolve_legs(bot, t)
+            if not legs:
+                return
+            t.contracts = legs
+        if not t.contracts:
+            return
+        binding = {"sym": t.sym, "underlying": t.spot}
+        missing: list = []
+        fired = self.ev.cond(rule["entry"]["condition"], binding, missing=missing)
+        key = (bot.id, t.underlying)
+        if not fired:
+            self.last_eval_state[key] = None
+            return
+        req = self._entry_request(bot, t)
+        if req is None:
+            return
+        decision = check_entry(req, rule, bot.state, self._desk_view(), self.cfg, self.now)
+        reason = None if decision.ok else f"{decision.check}:{decision.reason}"
+        if self.last_eval_state.get(key) == (reason or "ok"):
+            return                                          # same outcome as last bar: log once, not every minute
+        self.last_eval_state[key] = reason or "ok"
+        sig = {"ts": iso(self.now), "strategy_id": bot.id, "version": bot.version, "symbol": t.sym,
+               "side": "buy" if req.side == "long" else "sell", "kind": "entry", "approved": decision.ok,
+               "reject_check": decision.check, "reject_reason": decision.reason,
+               "context": {"underlying": t.underlying, "lots": req.lots, "price": req.price}}
+        sig_id = self.store.insert_signal(sig)
+        if not decision.ok:
+            self.event("reject", f"{bot.name} {t.underlying}: {decision.reason}", bot.id, t.sym, data={"check": decision.check})
+            return
+        self._open_group(bot, t, req, sig_id)
+
+    def _resolve_legs(self, bot: Bot, t: Target) -> list[Contract]:
+        spot = self.ltp(t.spot)
+        legs = []
+        for leg in bot.rule["instrument"]["legs"]:
+            c = self.resolver.option_leg(t.underlying, t.exchange, leg, spot, quote=self.quote_fn, greeks=self._greeks_for)
+            if not c:
+                return []
+            self.contract_info[c.symbol] = c
+            legs.append(c)
+        new = [c.symbol for c in legs if c.symbol not in getattr(self, "subscribed", set())]
+        if new and self.subscribe_fn:
+            self.subscribed |= set(new)
+            self.subscribe_fn(sorted(self.subscribed))
+        return legs
+
+    def _greeks_for(self, symbol: str, premium: float, row: dict) -> float | None:
+        c = self.resolver.spot(row["underlying"], row["exchange"])
+        spot = self.ltp(c)
+        exp = row.get("expiry_ts")
+        if not spot or not premium or not exp:
+            return None
+        t = (exp - self.now) / (365 * 86400)
+        iv = implied_vol(premium, spot, float(row["strike"]), t, 0.065, row["option_right"])
+        return bs_delta(spot, float(row["strike"]), t, iv, 0.065, row["option_right"]) if iv else None
+
+    def _entry_request(self, bot: Bot, t: Target) -> EntryRequest | None:
+        rule, ins = bot.rule, bot.rule["instrument"]
+        mcfg = self.cfg["margin_estimate"]
+        is_index = t.underlying in self.cfg["fyers"]["index_underlyings"]
+        spot_px = self.ltp(t.spot) or self.ltp(t.sym)
+        if spot_px is None:
+            return None
+        if t.type == "equity":
+            units, lot, lots = rule["size"]["qty"], 1, rule["size"]["qty"]
+            px = self.ltp(t.sym)
+            pct = mcfg["equity_delivery_pct"] if ins.get("product") == "delivery" else mcfg["equity_intraday_pct"]
+            notional = px * units
+            margin = notional * pct / 100
+            ref_px = px
+        else:
+            cap = min(x for x in (rule["size"]["lots"], self.controls.get("max_lots") or 10**6, self.lot_cap or 10**6))
+            lots, lot = cap, t.contracts[0].lot_size
+            units = lots * lot
+            if t.type == "future":
+                ref_px = self.ltp(t.sym)
+                notional = ref_px * units
+                margin = notional * mcfg["future_pct_of_notional"]["index" if is_index else "stock"] / 100
+            else:
+                prems = [self.ltp(c.symbol) for c in t.contracts]
+                if any(p is None for p in prems):
+                    return None
+                ref_px = sum(p * c.ratio for p, c in zip(prems, t.contracts))
+                notional = spot_px * units * sum(c.ratio for c in t.contracts)
+                margin = sum((spot_px * units * c.ratio * mcfg["short_option_pct_of_underlying_notional"]["index" if is_index else "stock"] / 100)
+                             if c.action == "sell" else p * units * c.ratio for p, c in zip(prems, t.contracts))
+            if ref_px is None:
+                return None
+        return EntryRequest(strategy_id=bot.id, side=rule["side"], underlying=t.underlying, symbols=[c.symbol for c in t.contracts],
+                            lots=lots, lot_size=lot, price=ref_px, stop_pct=rule["exit"].get("stop_pct"),
+                            stop_inr=rule["exit"].get("stop_inr"), notional=notional, margin=margin,
+                            sector=self.sector.get(t.underlying), is_stock_fno=t.type != "equity" and not is_index,
+                            instrument_type=t.type)
+
+    def _segment(self, bot: Bot, c: Contract) -> str:
+        if c.type == "equity":
+            return "equity_delivery" if bot.rule["instrument"].get("product") == "delivery" else "equity_intraday"
+        return c.type
+
+    def _open_group(self, bot: Bot, t: Target, req: EntryRequest, sig_id) -> None:
+        g = Group(f"g{self.day}-{next(_group_ids)}", bot.id, t.underlying, req.side, {}, self.now, self.day, signal_id=sig_id)
+        for c in t.contracts:
+            if c.type == "option":
+                buy = c.action == "buy"
+            else:
+                buy = req.side == "long"
+            qty = req.lots * c.lot_size * c.ratio if c.type != "equity" else req.lots
+            g.legs[c.symbol] = {"qty": 0, "avg": 0.0, "segment": self._segment(bot, c), "exchange": c.exchange,
+                                "lot_size": c.lot_size, "open": False, "target_qty": qty if buy else -qty}
+            self.broker.submit(Order(c.symbol, "buy" if buy else "sell", qty, self._segment(bot, c), c.exchange, c.underlying,
+                                     self.now, {"strategy_id": bot.id, "group": g.id, "kind": "entry", "signal_id": sig_id}))
+        self.groups[g.id] = g
+        bot.state.trades_today += 1
+        bot.state.entries_by_symbol[t.underlying] = bot.state.entries_by_symbol.get(t.underlying, 0) + 1
+        bot.state.status, bot.state.status_reason = "in_trade", None
+        self._save_bot(bot)
+        self.event("entry", f"{bot.name} {t.underlying} entry signal — {req.lots} {'qty' if t.type == 'equity' else 'lot(s)'}", bot.id, t.sym)
+
+    # ================================================================== fills
+    def _on_fill(self, f: Fill) -> None:
+        o, tag = f.order, f.order.tag
+        g = self.groups.get(tag["group"])
+        bot = self.bots.get(tag["strategy_id"])
+        cost = f.costs["total"]
+        signed = o.qty if o.side == "buy" else -o.qty
+        if bot:
+            bot.realized -= cost
+        self.store.insert_fill({"ts": iso(f.ts), "signal_id": tag.get("signal_id"), "strategy_id": tag["strategy_id"],
+                                "symbol": o.symbol, "side": o.side, "qty": o.qty, "price": f.price, "costs": f.costs,
+                                "exit_reason": tag.get("exit_reason")})
+        if not g:
+            return
+        leg = g.legs[o.symbol]
+        if tag["kind"] == "entry":
+            leg.update(qty=signed, avg=f.price, open=True)
+            self._save_position(g, o.symbol)
+            if all(l["open"] for l in g.legs.values()):
+                self.event("entry", f"{bot.name if bot else ''} {g.underlying} filled", g.bot_id, o.symbol)
+            return
+        # exit fill
+        gross = (f.price - leg["avg"]) * leg["qty"]
+        if bot:
+            bot.realized += gross
+        leg.update(open=False, closed_gross=gross)
+        self.store.delete_position(g.bot_id, o.symbol)
+        if all(not l["open"] for l in g.legs.values()):
+            self._group_closed(g, bot)
+
+    def _group_closed(self, g: Group, bot: Bot | None) -> None:
+        gross = sum(l.get("closed_gross", 0.0) for l in g.legs.values())
+        self.groups.pop(g.id, None)
+        if not bot:
+            return
+        st = bot.state
+        st.consecutive_losses = st.consecutive_losses + 1 if gross < 0 else 0
+        if g.exiting == "stop":
+            st.last_stop_at[g.underlying] = self.now
+        lim = bot.rule["limits"]
+        if st.consecutive_losses >= lim["consecutive_losses"]:
+            st.paused_until = self.now + lim["consecutive_loss_pause_min"] * 60
+            st.status, st.status_reason = "paused", f"{st.consecutive_losses} losses in a row — paused {lim['consecutive_loss_pause_min']} min"
+            st.consecutive_losses = 0
+            self.event("risk", f"{bot.name}: {st.status_reason}", bot.id, level="warn")
+        elif st.status == "in_trade":
+            st.status = "scanning"
+        self._save_bot(bot)
+        self.event("exit", f"{bot.name} {g.underlying} exit · {g.exiting}", bot.id, next(iter(g.legs)), pnl=round(gross, 2))
+
+    def _save_position(self, g: Group, sym: str) -> None:
+        leg, c = g.legs[sym], self.contract_info.get(sym)
+        bot = self.bots.get(g.bot_id)
+        x = bot.rule["exit"] if bot else {}
+        tstop = g.entry_ts + x["time_stop_min"] * 60 if x.get("time_stop_min") else None
+        self.store.save_position({
+            "strategy_id": g.bot_id, "symbol": sym, "qty": leg["qty"], "avg_price": leg["avg"], "opened_at": iso(g.entry_ts),
+            "time_stop_at": iso(tstop) if tstop else None,
+            "product": "delivery" if leg["segment"] == "equity_delivery" else ("intraday" if leg["segment"] == "equity_intraday" else "nrml"),
+            "updated_at": iso(self.now),
+            "detail": {"group": g.id, "underlying": g.underlying, "side": g.side, "entry_ts": g.entry_ts, "entry_day": g.entry_day,
+                       "segment": leg["segment"], "exchange": leg["exchange"], "lot_size": leg["lot_size"],
+                       "best_pnl_pct": g.best_pnl_pct, "contract": asdict(c) if c else None}})
+
+    # ================================================================== exits
+    def _group_pnl(self, g: Group) -> tuple[float, float] | None:
+        pnl, value = 0.0, 0.0
+        for sym, leg in g.legs.items():
+            if not leg["open"]:
+                continue
+            px = self.ltp(sym)
+            if px is None:
+                return None
+            pnl += (px - leg["avg"]) * leg["qty"]
+            value += abs(leg["qty"]) * leg["avg"]
+        return (pnl, pnl / value * 100) if value else None
+
+    def _check_price_exits(self, symbol: str) -> None:
+        for g in list(self.groups.values()):
+            if g.exiting or symbol not in g.legs or not all(l["open"] for l in g.legs.values()):
+                continue
+            bot = self.bots.get(g.bot_id)
+            if not bot:
+                continue
+            r = self._group_pnl(g)
+            if r is None:
+                continue
+            pnl, pct = r
+            x = bot.rule["exit"]
+            g.best_pnl_pct = max(g.best_pnl_pct, pct)
+            if (x.get("stop_pct") and pct <= -x["stop_pct"]) or (x.get("stop_inr") and pnl <= -x["stop_inr"]):
+                self._exit_group(g, "stop")
+            elif (x.get("target_pct") and pct >= x["target_pct"]) or (x.get("target_inr") and pnl >= x["target_inr"]):
+                self._exit_group(g, "target")
+            elif x.get("trailing_stop_pct") and g.best_pnl_pct - pct >= x["trailing_stop_pct"] and g.best_pnl_pct > 0:
+                self._exit_group(g, "trailing_stop")
+
+    def _check_time_exits(self) -> None:
+        hhmm = ist_hhmm(self.now)
+        for g in list(self.groups.values()):
+            if g.exiting or not all(l["open"] for l in g.legs.values()):
+                continue
+            bot = self.bots.get(g.bot_id)
+            if not bot:
+                continue
+            x = bot.rule["exit"]
+            if x.get("time_stop_min") and self.now >= g.entry_ts + x["time_stop_min"] * 60:
+                self._exit_group(g, "time_stop")
+            elif x.get("square_off") and hhmm >= x["square_off"] and g.entry_day == self.day:
+                self._exit_group(g, "square_off")
+            elif x.get("hold_days") and self._sessions_between(g.entry_day, self.day) >= x["hold_days"] and self._in_market(self.now):
+                self._exit_group(g, "hold_days")
+
+    def _sessions_between(self, a: str, b: str) -> int:
+        d, e, n = datetime.fromisoformat(a).date(), datetime.fromisoformat(b).date(), 0
+        while d < e:
+            d += timedelta(days=1)
+            n += d.weekday() < 5
+        return n
+
+    def _exit_group(self, g: Group, reason: str) -> None:
+        if g.exiting:
+            return
+        g.exiting = reason
+        for sym, leg in g.legs.items():
+            if leg["open"] and leg["qty"]:
+                self.broker.submit(Order(sym, "sell" if leg["qty"] > 0 else "buy", abs(leg["qty"]), leg["segment"], leg["exchange"],
+                                         g.underlying, self.now, {"strategy_id": g.bot_id, "group": g.id, "kind": "exit", "exit_reason": reason}))
+        self.store.insert_signal({"ts": iso(self.now), "strategy_id": g.bot_id, "version": self.bots[g.bot_id].version if g.bot_id in self.bots else 0,
+                                  "symbol": next(iter(g.legs)), "side": "sell" if g.side == "long" else "buy", "kind": "exit",
+                                  "approved": True, "context": {"reason": reason, "underlying": g.underlying}})
+
+    def close_bot(self, bot_id: str, reason: str) -> None:
+        for g in list(self.groups.values()):
+            if g.bot_id == bot_id:
+                self._exit_group(g, reason)
+
+    # ================================================================== controls, ladder
+    def _poll_controls(self) -> None:
+        new = self.store.load_controls()
+        old, self.controls = self.controls, new
+        if not old or old == new:
+            return
+        if old.get("trade_today", True) and not new.get("trade_today", True):
+            self.event("control", f"PM stood the desk down: {new.get('reason')}")
+            for g in list(self.groups.values()):
+                self._exit_group(g, "pm")
+        if old.get("regime") != new.get("regime"):
+            self.event("control", f"regime {old.get('regime')} → {new.get('regime')}: {new.get('reason')}")
+            for g in list(self.groups.values()):
+                b = self.bots.get(g.bot_id)
+                if b and new["regime"] not in b.rule["regimes"]:
+                    self._exit_group(g, "regime")
+        if old.get("direction") != new.get("direction") and new.get("direction") != "both":
+            self.event("control", f"direction → {new['direction']}-only: {new.get('reason')}")
+            for g in list(self.groups.values()):
+                if g.side != new["direction"]:
+                    self._exit_group(g, "pm")
+        if old.get("max_lots") != new.get("max_lots"):
+            self.event("control", f"max lots {old.get('max_lots')} → {new.get('max_lots')}: {new.get('reason')}")
+
+    def _poll_enabled(self) -> None:
+        try:
+            current = {s["strategy_id"]: s for s in self.store.load_strategies(self.day)}
+        except Exception as e:                                # a failed poll must not stop trading
+            self.event("system", f"strategy poll failed: {e}", level="warn")
+            return
+        for bid, b in self.bots.items():
+            s = current.get(bid)
+            on = bool(s and s["enabled"] and s["stage"] in ("paper", "live"))
+            if b.enabled and not on:
+                b.enabled, b.state.status, b.state.status_reason = False, "off", "switched off"
+                self.close_bot(bid, "pm")
+                self._save_bot(b)
+                self.event("control", f"{b.name} switched off", bid)
+            elif on and not b.enabled:
+                b.enabled, b.state.status = True, "scanning"
+                self._save_bot(b)
+
+    def _bot_pnl(self, b: Bot) -> float:
+        unreal = sum((self._group_pnl(g) or (0.0, 0.0))[0] for g in self.groups.values() if g.bot_id == b.id)
+        return b.realized + unreal
+
+    def _desk_pnl(self) -> tuple[float, float]:
+        realized = sum(b.realized for b in self.bots.values())
+        unreal = sum((self._group_pnl(g) or (0.0, 0.0))[0] for g in self.groups.values())
+        return realized, unreal
+
+    def _ladder(self) -> None:
+        for b in self.bots.values():
+            pnl = self._bot_pnl(b)
+            b.state.loss_today_inr = max(0.0, -pnl)
+            if not b.state.paused_for_day and b.state.loss_today_inr >= b.rule["limits"]["daily_loss_inr"]:
+                b.state.paused_for_day, b.state.status = True, "paused"
+                b.state.status_reason = "daily loss limit hit"
+                self.close_bot(b.id, "limit")
+                self._save_bot(b)
+                self.event("risk", f"{b.name}: daily loss limit hit — paused for the day", b.id, level="warn")
+            if b.state.paused_until and self.now >= b.state.paused_until and b.state.status == "paused" and not b.state.paused_for_day:
+                b.state.paused_until, b.state.status, b.state.status_reason = None, "scanning", None
+                self._save_bot(b)
+        realized, unreal = self._desk_pnl()
+        cap = self.cfg["desk_limits"]["daily_loss_cap_inr"]
+        if not self.halted and realized + unreal <= -cap:
+            self.halted = "desk daily loss cap hit — all bots off until the PM restarts tomorrow"
+            for g in list(self.groups.values()):
+                self._exit_group(g, "limit")
+            self.event("risk", self.halted, level="error")
+
+    def _apply_period_ladder(self) -> None:
+        dl = self.cfg["desk_limits"]
+        if dl.get("monthly_drawdown_inr") and self.past["month"] <= -dl["monthly_drawdown_inr"]:
+            self.halted = "monthly drawdown hit — back to replay; review every bot"
+            self.event("risk", self.halted, level="error")
+        elif dl.get("weekly_drawdown_inr") and self.past["week"] <= -dl["weekly_drawdown_inr"]:
+            self.lot_cap = 1
+            self.event("risk", "weekly drawdown hit — max 1 lot everywhere", level="warn")
+
+    def _save_bot(self, b: Bot) -> None:
+        st = asdict(b.state)
+        st.update(session_date=self.day, realized=b.realized, name=b.name)
+        self.store.save_bot_state(b.id, st)
+
+    def _pnl_points(self) -> None:
+        ts = iso(self.now // 60 * 60)
+        pts = []
+        for b in self.bots.values():
+            unreal = sum((self._group_pnl(g) or (0.0, 0.0))[0] for g in self.groups.values() if g.bot_id == b.id)
+            pts.append({"bot": b.id, "strategy_id": b.id, "ts": ts, "realized": round(b.realized, 2), "unrealized": round(unreal, 2)})
+        r, u = self._desk_pnl()
+        pts.append({"bot": "desk", "strategy_id": None, "ts": ts, "realized": round(r, 2), "unrealized": round(u, 2)})
+        self.store.insert_pnl_points(pts)
+
+    def _desk_view(self) -> DeskView:
+        gross, net, margin, sector, lots_u, lots_b = 0.0, 0.0, 0.0, {}, {}, {}
+        mcfg = self.cfg["margin_estimate"]
+        for g in self.groups.values():
+            for sym, leg in g.legs.items():
+                c = self.contract_info.get(sym)
+                px = self.ltp(c.spot if c and c.type == "option" else sym) or leg["avg"] or 0
+                units = abs(leg.get("qty") or leg.get("target_qty", 0))
+                notional = px * units
+                gross += notional
+                net += notional if (leg.get("qty") or leg.get("target_qty", 0)) > 0 else -notional
+                idx = g.underlying in self.cfg["fyers"]["index_underlyings"]
+                if leg["segment"] == "future" or (leg["segment"] == "option" and (leg.get("qty") or leg.get("target_qty", 0)) < 0):
+                    margin += notional * mcfg["future_pct_of_notional"]["index" if idx else "stock"] / 100
+                elif leg["segment"] == "option":
+                    margin += (leg["avg"] or self.ltp(sym) or 0) * units
+                else:
+                    margin += notional * (mcfg["equity_delivery_pct"] if leg["segment"] == "equity_delivery" else mcfg["equity_intraday_pct"]) / 100
+                sec = self.sector.get(g.underlying)
+                if sec:
+                    sector[sec] = sector.get(sec, 0) + notional
+                if leg["segment"] in ("future", "option"):
+                    lots = units / max(1, leg["lot_size"])
+                    lots_u[g.underlying] = lots_u.get(g.underlying, 0) + lots
+                    lots_b[g.bot_id] = lots_b.get(g.bot_id, 0) + lots
+        circuit = {s: (d.snap["lower_circuit"], d.snap["upper_circuit"]) for s, d in self.market.data.items()
+                   if d.snap.get("lower_circuit") and d.snap.get("upper_circuit")}
+        return DeskView(controls=self.controls, halted_reason=self.halted, capital=float(self.cfg["desk"]["capital_inr"] or 0),
+                        margin_used=margin, gross=gross, net=net, sector_gross=sector, lots_by_underlying=lots_u,
+                        open_lots_by_bot={k: math.ceil(v) for k, v in lots_b.items()}, feed_ok=self.feed_ok, ban_list=self.ban,
+                        ban_required=self.cfg["reference"]["ban_list_required"], circuit=circuit,
+                        last_price={s: d.snap.get("ltp") for s, d in self.market.data.items()})
+
+    def shutdown(self) -> None:
+        for b in self.bots.values():
+            self._save_bot(b)
+        for g in self.groups.values():
+            for sym, leg in g.legs.items():
+                if leg["open"]:
+                    self._save_position(g, sym)
+        self._pnl_points()
+        self.event("system", f"{self.run} run stopped — {len(self.groups)} open trade(s) carried over")
+
+
+def _refs(rule: dict) -> set[str]:
+    out: set[str] = set()
+
+    def walk(n):
+        if isinstance(n, dict):
+            if "ref" in n:
+                out.add(n["ref"])
+            for v in n.values():
+                walk(v)
+        elif isinstance(n, list):
+            for v in n:
+                walk(v)
+    walk(rule.get("entry", {}).get("condition"))
+    walk(rule.get("exit", {}).get("condition"))
+    return out

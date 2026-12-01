@@ -78,7 +78,7 @@ Exit fields: target_pct / stop_pct / trailing_stop_pct are % moves from entry (f
 Size: lots for futures/options, qty (shares) for equities, max_risk_inr if the PM states a risk cap.
 Options legs (only if the text describes them and the picker did not): {"right":"CE"|"PE","action":"buy"|"sell","expiry":"current_week"|"next_week"|"current_month"|"next_month","strike":{"mode":"atm_offset"|"delta"|"premium"|"strike","value":n},"ratio":1}. "ATM" = atm_offset 0; "1 strike OTM call" = CE atm_offset 1; "1 strike OTM put" = PE atm_offset -1.
 Limits (only if stated): ${Object.keys(cfg.bot_defaults.limits).join(", ")}.
-side: long / short / both. regimes: subset of bull, neutral, bear, volatile — only if the PM names them.
+side: "long" or "short" (one rule trades one direction; if the text asks for both, use null and ask). regimes: subset of bull, neutral, bear, volatile — only if the PM names them.
 
 Return this object (all keys required; null when not stated):
 {"name","side","regimes","entry":{"condition","evaluate","timeframe"},"exit":{"target_pct","stop_pct","trailing_stop_pct","target_inr","stop_inr","time_stop_min","hold_days","square_off","condition"},"size":{"lots","qty","max_risk_inr"},"window":{"start","end"},"limits":{},"legs","product","future_expiry","questions":[]}

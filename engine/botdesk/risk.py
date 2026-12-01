@@ -1,0 +1,131 @@
+"""Risk gate — spec order: PM stand-down, regime, direction, bot limits, desk limits, order sanity.
+(Step 7, the paper broker, happens only after a yes.) First 'no' wins and is logged with its reason."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Decision:
+    ok: bool
+    check: str | None = None
+    reason: str | None = None
+
+
+@dataclass
+class EntryRequest:
+    strategy_id: str
+    side: str                 # long | short (the bot's view)
+    underlying: str
+    symbols: list[str]        # contract(s) to trade
+    lots: int                 # lots (F&O) or qty (equity)
+    lot_size: int
+    price: float              # reference price per unit for risk sizing (premium for options)
+    stop_pct: float | None
+    stop_inr: float | None
+    notional: float           # exposure added (underlying notional)
+    margin: float             # margin estimate added
+    sector: str | None
+    is_stock_fno: bool
+    instrument_type: str = "future"
+
+
+@dataclass
+class BotState:
+    status: str = "scanning"
+    status_reason: str | None = None
+    trades_today: int = 0
+    loss_today_inr: float = 0.0          # negative P&L today as a positive number (realized + open)
+    consecutive_losses: int = 0
+    paused_until: int | None = None      # epoch
+    paused_for_day: bool = False
+    entries_by_symbol: dict = field(default_factory=dict)
+    last_stop_at: dict = field(default_factory=dict)   # underlying -> epoch
+
+
+@dataclass
+class DeskView:
+    controls: dict
+    halted_reason: str | None
+    capital: float
+    margin_used: float
+    gross: float
+    net: float
+    sector_gross: dict
+    lots_by_underlying: dict              # across all bots
+    open_lots_by_bot: dict
+    feed_ok: bool
+    ban_list: set | None                  # None = not loaded
+    ban_required: bool
+    circuit: dict = field(default_factory=dict)     # symbol -> (lower, upper)
+    freeze_qty: dict = field(default_factory=dict)  # symbol -> max qty per order
+    last_price: dict = field(default_factory=dict)
+
+
+def check_entry(req: EntryRequest, rule: dict, bot: BotState, desk: DeskView, desk_cfg: dict, now: int) -> Decision:
+    c, lim = desk.controls, rule["limits"]
+
+    # 1 PM stand-down / desk halted by the drawdown ladder
+    if not c.get("trade_today", True):
+        return Decision(False, "pm_stand_down", "PM stood the desk down today")
+    if desk.halted_reason:
+        return Decision(False, "pm_stand_down", f"desk halted: {desk.halted_reason}")
+    # 2 regime roster
+    if c.get("regime") not in rule["regimes"]:
+        return Decision(False, "regime", f"bot not on the {c.get('regime')} roster")
+    # 3 direction
+    d = c.get("direction", "both")
+    if d != "both" and d != req.side:
+        return Decision(False, "direction", f"PM set {d}-only")
+
+    # 4 bot limits
+    if bot.paused_for_day:
+        return Decision(False, "bot_limits", bot.status_reason or "bot paused for the day")
+    if bot.paused_until and now < bot.paused_until:
+        return Decision(False, "bot_limits", bot.status_reason or "bot paused")
+    if bot.loss_today_inr >= lim["daily_loss_inr"]:
+        return Decision(False, "bot_limits", "bot daily loss limit hit")
+    if bot.trades_today >= lim["max_trades_day"]:
+        return Decision(False, "bot_limits", "max trades for the day")
+    if desk.open_lots_by_bot.get(req.strategy_id, 0) + req.lots > lim["max_open_lots"]:
+        return Decision(False, "bot_limits", "bot max open lots")
+    if bot.entries_by_symbol.get(req.underlying, 0) >= lim["per_symbol_per_day"]:
+        return Decision(False, "bot_limits", f"already traded {req.underlying} today")
+    last_stop = bot.last_stop_at.get(req.underlying)
+    if last_stop and now - last_stop < lim["cooldown_after_stop_min"] * 60:
+        return Decision(False, "bot_limits", "cooling down after a stop")
+    units = req.lots * req.lot_size
+    risk = req.stop_inr if req.stop_inr else (req.price * req.stop_pct / 100 * units if req.stop_pct else None)
+    if risk is not None and risk > rule["size"]["max_risk_inr"]:
+        return Decision(False, "bot_limits", f"stop x size ≈ ₹{risk:,.0f} > max risk ₹{rule['size']['max_risk_inr']:,.0f}")
+
+    # 5 desk limits
+    dl = desk_cfg["desk_limits"]
+    if desk.margin_used + req.margin > desk.capital * dl["margin_used_max_pct_of_capital"] / 100:
+        return Decision(False, "desk_limits", "desk margin cap")
+    if req.instrument_type != "equity" and desk.lots_by_underlying.get(req.underlying, 0) + req.lots > dl["max_lots_per_symbol_all_bots"]:
+        return Decision(False, "desk_limits", f"{req.underlying}: lots cap across bots")
+    if req.sector and dl.get("sector_max_pct_of_gross"):
+        gross_after = desk.gross + req.notional
+        sec_after = desk.sector_gross.get(req.sector, 0) + req.notional
+        # the cap only bites once the desk has more than one position — a single trade is always 100%
+        if desk.gross > 0 and sec_after > gross_after * dl["sector_max_pct_of_gross"] / 100:
+            return Decision(False, "desk_limits", f"sector {req.sector} above {dl['sector_max_pct_of_gross']}% of gross")
+
+    # 6 order sanity
+    if req.is_stock_fno:
+        if desk.ban_list is None and desk.ban_required:
+            return Decision(False, "order_sanity", "today's F&O ban list isn't loaded")
+        if desk.ban_list and req.underlying in desk.ban_list:
+            return Decision(False, "order_sanity", f"{req.underlying} is in the F&O ban list")
+    if not desk.feed_ok:
+        return Decision(False, "order_sanity", "feed stale")
+    for s in req.symbols:
+        lo_hi = desk.circuit.get(s)
+        px = desk.last_price.get(s)
+        if lo_hi and px is not None and not (lo_hi[0] < px < lo_hi[1]):
+            return Decision(False, "order_sanity", f"{s} at its price band")
+        fq = desk.freeze_qty.get(s)
+        if fq and units > fq:
+            return Decision(False, "order_sanity", f"{s}: qty {units} above freeze qty {fq}")
+    return Decision(True)

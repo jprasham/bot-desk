@@ -1,0 +1,62 @@
+name: engine-session
+
+# Paper-trading day = two chained runs (GitHub-hosted jobs cap at 6 h).
+# Crons fire early (GitHub can start schedules late); session.py waits for the configured start time.
+# One concurrency group: the pm run queues until the am run has stopped, so there is never a second login
+# while the first run is still trading.
+on:
+  schedule:
+    - cron: "53 2 * * 1-5"    # 08:23 IST -> am run (starts 08:40, stops 12:20)
+    - cron: "37 6 * * 1-5"    # 12:07 IST -> pm run (starts 12:15 or when am stops, stops 15:45)
+  workflow_dispatch:
+    inputs:
+      run:
+        description: am or pm
+        required: true
+        default: am
+      no_wait:
+        description: start immediately (testing)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-session
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: engine/requirements.txt
+      - run: pip install -r engine/requirements.txt
+      - name: Which run
+        id: which
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT_RUN: ${{ inputs.run }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then echo "run=$INPUT_RUN" >> "$GITHUB_OUTPUT";
+          elif [ "$SCHEDULE" = "53 2 * * 1-5" ]; then echo "run=am" >> "$GITHUB_OUTPUT";
+          else echo "run=pm" >> "$GITHUB_OUTPUT"; fi
+      - name: Session
+        env:
+          FYERS_CLIENT_ID: ${{ secrets.FYERS_CLIENT_ID }}
+          FYERS_SECRET_KEY: ${{ secrets.FYERS_SECRET_KEY }}
+          FYERS_ID: ${{ secrets.FYERS_ID }}
+          FYERS_PIN: ${{ secrets.FYERS_PIN }}
+          FYERS_TOTP_KEY: ${{ secrets.FYERS_TOTP_KEY }}
+          FYERS_REDIRECT_URI: ${{ secrets.FYERS_REDIRECT_URI }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          RUN: ${{ steps.which.outputs.run }}
+          NO_WAIT: ${{ inputs.no_wait && '--no-wait' || '' }}
+        run: python engine/scripts/session.py --run "$RUN" $NO_WAIT
