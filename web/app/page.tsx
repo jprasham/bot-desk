@@ -7,7 +7,7 @@ import { RiskTab } from "@/components/RiskTab";
 import { StrategyTab } from "@/components/StrategyTab";
 import { useLive } from "@/lib/live";
 import { hhmm } from "@/lib/rule";
-import { supabase } from "@/lib/supabase";
+import { desk, supabase } from "@/lib/supabase";
 
 const TABS = ["Desk", "Strategy", "Bots", "Risk"] as const;
 type Tab = (typeof TABS)[number];
@@ -26,6 +26,7 @@ function SignIn() {
   return (
     <div className="center card">
       <h3>Bot Desk — sign in</h3>
+      <p className="muted" style={{ marginTop: 0, fontSize: 13 }}>{desk.access.signup_hint}</p>
       <div className="grid" style={{ gap: 8 }}>
         <input type="email" placeholder="email" value={email} onChange={(e) => setEmail(e.target.value)} />
         <input type="password" placeholder="password" value={pw} onChange={(e) => setPw(e.target.value)}
@@ -64,7 +65,7 @@ export default function Page() {
   if (!role) return (
     <div className="center card">
       <h3>Waiting for access</h3>
-      <p className="muted">Signed in as {session.user.email}. Ask the PM to add this user id to <span className="code">app_users</span>:</p>
+      <p className="muted">Signed in as {session.user.email}. This address doesn’t get access automatically — ask the PM to add this user id to <span className="code">app_users</span>:</p>
       <p className="code" style={{ wordBreak: "break-all" }}>{session.user.id}</p>
       <button className="btn ghost" onClick={() => supabase.auth.signOut()}>Sign out</button>
     </div>

@@ -114,6 +114,10 @@ parser:
 
 stages: [draft, replay, paper, live, retired]
 
+access:
+  # Who gets in automatically is the access_domains table (migration 20261201000300). This is only the hint shown on sign-in.
+  signup_hint: Use your @deloreanpartners.com email — access is automatic once you confirm it.
+
 supabase:
   url: https://cgrtawaonjsmckrouugo.supabase.co   # public; the service key is GitHub secret SUPABASE_SERVICE_ROLE_KEY
 
