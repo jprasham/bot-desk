@@ -1,0 +1,19 @@
+{
+  "name": "bot-desk-shared",
+  "private": true,
+  "type": "module",
+  "description": "Tests for the shared rule schema and clarity checks used by the edge functions and the dashboard.",
+  "scripts": {
+    "test": "node --import tsx --test supabase/functions/_shared/*.test.ts",
+    "typecheck": "tsc --noEmit -p supabase/functions/_shared/tsconfig.json"
+  },
+  "dependencies": {
+    "ajv": "^8.17.1",
+    "yaml": "^2.6.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

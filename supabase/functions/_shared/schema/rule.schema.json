@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "botdesk/rule.schema.json",
+  "title": "Bot Desk rule (v1)",
+  "description": "What the engine runs. The PM's English text is stored beside it; the engine only ever runs this. Percentages are plain numbers (0.8 = 0.8%). stop_pct/target_pct are % moves from entry price; for options they are % of premium.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "name", "instrument", "side", "regimes", "entry", "exit", "size", "limits", "window"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "name": { "type": "string", "minLength": 3, "maxLength": 60 },
+    "instrument": { "$ref": "#/$defs/instrument" },
+    "side": { "enum": ["long", "short", "both"] },
+    "regimes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["bull", "neutral", "bear", "volatile"] } },
+    "entry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["condition", "evaluate", "timeframe"],
+      "properties": {
+        "condition": { "$ref": "#/$defs/cond" },
+        "evaluate": { "enum": ["on_bar_close", "on_tick"] },
+        "timeframe": { "$ref": "#/$defs/tfstr" }
+      }
+    },
+    "exit": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "target_pct":        { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "stop_pct":          { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "trailing_stop_pct": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "target_inr":        { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "stop_inr":          { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "time_stop_min":     { "type": ["integer", "null"], "minimum": 1 },
+        "hold_days":         { "type": ["integer", "null"], "minimum": 1 },
+        "square_off":        { "anyOf": [{ "$ref": "#/$defs/hhmm" }, { "type": "null" }] },
+        "condition":         { "anyOf": [{ "$ref": "#/$defs/cond" }, { "type": "null" }] }
+      }
+    },
+    "size": {
+      "type": "object", "additionalProperties": false,
+      "required": ["max_risk_inr"],
+      "properties": {
+        "lots": { "type": "integer", "minimum": 1 },
+        "qty": { "type": "integer", "minimum": 1 },
+        "max_risk_inr": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "limits": {
+      "type": "object", "additionalProperties": false,
+      "required": ["max_open_lots", "per_symbol_per_day", "cooldown_after_stop_min", "max_trades_day", "daily_loss_inr", "consecutive_losses", "consecutive_loss_pause_min"],
+      "properties": {
+        "max_open_lots": { "type": "integer", "minimum": 1 },
+        "per_symbol_per_day": { "type": "integer", "minimum": 1 },
+        "cooldown_after_stop_min": { "type": "integer", "minimum": 0 },
+        "max_trades_day": { "type": "integer", "minimum": 1 },
+        "daily_loss_inr": { "type": "number", "exclusiveMinimum": 0 },
+        "consecutive_losses": { "type": "integer", "minimum": 1 },
+        "consecutive_loss_pause_min": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "window": {
+      "type": "object", "additionalProperties": false, "required": ["entries"],
+      "properties": { "entries": { "type": "array", "prefixItems": [{ "$ref": "#/$defs/hhmm" }, { "$ref": "#/$defs/hhmm" }], "minItems": 2, "maxItems": 2 } }
+    },
+    "defaults_applied": { "type": "array", "items": { "type": "string" }, "description": "Set by the builder, not the parser: fields filled from desk defaults." },
+    "questions": { "type": "array", "items": { "type": "string" }, "description": "What the parser could not resolve from the text." }
+  },
+  "$defs": {
+    "hhmm": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+    "tfstr": { "type": "string", "pattern": "^([1-9][0-9]{0,2}m|[1-9]h|1d)$" },
+    "instrument": {
+      "type": "object", "additionalProperties": false,
+      "required": ["type", "exchange", "underlyings"],
+      "properties": {
+        "type": { "enum": ["equity", "future", "option"] },
+        "exchange": { "enum": ["NSE", "BSE"] },
+        "underlyings": { "type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true,
+                         "items": { "type": "string", "pattern": "^[A-Z0-9&_-]{1,30}$" } },
+        "product": { "enum": ["intraday", "delivery"] },
+        "future_expiry": { "enum": ["near", "next", "far"] },
+        "legs": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "$ref": "#/$defs/leg" } }
+      },
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "equity" } } }, "then": { "required": ["product"] } },
+        { "if": { "properties": { "type": { "const": "future" } } }, "then": { "required": ["future_expiry"] } },
+        { "if": { "properties": { "type": { "const": "option" } } }, "then": { "required": ["legs"] } }
+      ]
+    },
+    "leg": {
+      "type": "object", "additionalProperties": false,
+      "required": ["right", "action", "expiry", "strike", "ratio"],
+      "properties": {
+        "right": { "enum": ["CE", "PE"] },
+        "action": { "enum": ["buy", "sell"] },
+        "expiry": { "enum": ["current_week", "next_week", "current_month", "next_month"] },
+        "strike": {
+          "type": "object", "additionalProperties": false, "required": ["mode", "value"],
+          "properties": { "mode": { "enum": ["atm_offset", "delta", "premium", "strike"] }, "value": { "type": "number" } }
+        },
+        "ratio": { "type": "integer", "minimum": 1, "maximum": 10 }
+      }
+    },
+    "cond": {
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["op", "args"],
+          "properties": { "op": { "enum": ["and", "or"] }, "args": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/cond" } } } },
+        { "type": "object", "additionalProperties": false, "required": ["op", "arg"],
+          "properties": { "op": { "const": "not" }, "arg": { "$ref": "#/$defs/cond" } } },
+        { "type": "object", "additionalProperties": false, "required": ["op", "left", "right"],
+          "properties": { "op": { "enum": ["<", "<=", ">", ">=", "crosses_above", "crosses_below"] },
+                          "left": { "$ref": "#/$defs/value" }, "right": { "$ref": "#/$defs/value" } } }
+      ]
+    },
+    "value": {
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["num", "unit"],
+          "properties": { "num": { "type": "number" }, "unit": { "enum": ["pct", "abs"] } } },
+        { "type": "object", "additionalProperties": false, "required": ["fn", "args"],
+          "properties": { "fn": { "type": "string" }, "args": { "type": "array", "items": { "$ref": "#/$defs/arg" } } } },
+        { "type": "object", "additionalProperties": false, "required": ["op", "left", "right"],
+          "properties": { "op": { "enum": ["+", "-", "*", "/"] }, "left": { "$ref": "#/$defs/value" }, "right": { "$ref": "#/$defs/value" } } }
+      ]
+    },
+    "arg": {
+      "oneOf": [
+        { "$ref": "#/$defs/value" },
+        { "type": "object", "additionalProperties": false, "required": ["ref"], "properties": { "ref": { "type": "string", "minLength": 1 } } },
+        { "type": "object", "additionalProperties": false, "required": ["tf"], "properties": { "tf": { "$ref": "#/$defs/tfstr" } } },
+        { "type": "object", "additionalProperties": false, "required": ["int"], "properties": { "int": { "type": "integer", "minimum": 1 } } }
+      ]
+    }
+  }
+}

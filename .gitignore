@@ -1,0 +1,12 @@
+node_modules/
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/
+.env*
+probe_report.json
+*.log
+supabase/.temp/
+supabase/.branches/
+.next/
+.vercel/

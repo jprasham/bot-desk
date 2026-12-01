@@ -1,0 +1,99 @@
+# Bot Desk — single config file. Every threshold lives here; none are hard-coded.
+# Values marked "start" are the spec v1 sample values; the PM confirms them before live.
+# Values set to null are "[set]" items the spec leaves open — the engine refuses to start a
+# session while a required one is null, and says which.
+
+desk:
+  name: Bot Desk
+  mode: paper                 # phase 1 is paper only
+  timezone: Asia/Kolkata
+  capital_inr: null           # [set] required: margin-used check is a % of this
+
+fyers:
+  plan: standard              # standard | prime  -> picks the limits block below
+  limits:                     # from Fyers "Plans & Rate Limits" page
+    standard: { ws_symbols: 100,  quotes_per_request: 50,   data_per_sec: 5,  data_per_min: 50,  data_per_day: 5000 }
+    prime:    { ws_symbols: 5000, quotes_per_request: 1000, data_per_sec: 10, data_per_min: 500, data_per_day: 500000 }
+  api_base: https://api-t1.fyers.in/api/v3
+  data_base: https://api-t1.fyers.in/data
+  login_base: https://api-t2.fyers.in/vagator/v2
+  redirect_uri_default: https://trade.fyers.in/api-login/redirect-uri/index.html
+  # Headless TOTP login uses Fyers' web-login endpoints. They are not in the official docs
+  # (the official sample was removed in Jun 2024), so each URL is tried in order and the probe
+  # reports which one answered.
+  token_endpoints: [https://api-t1.fyers.in/api/v3/token, https://api.fyers.in/api/v2/token]
+  access_token_expiry_ist: "06:30"
+  refresh_token_valid_days: 15
+  refresh_token_renew_after_days: 12   # do a full TOTP login before the refresh token runs out
+  symbol_master:
+    base_url: https://public.fyers.in/sym_details/
+    files: [NSE_CM_sym_master.json, NSE_FO_sym_master.json, BSE_CM_sym_master.json, BSE_FO_sym_master.json]
+  index_symbols:              # data-only index tickers used as benchmarks
+    nifty: NSE:NIFTY50-INDEX
+    banknifty: NSE:NIFTYBANK-INDEX
+    finnifty: NSE:FINNIFTY-INDEX
+    sensex: BSE:SENSEX-INDEX
+    india_vix: NSE:INDIAVIX-INDEX
+
+session:
+  reference_ready_by: "09:00"
+  market_open: "09:15"
+  market_close: "15:30"
+  square_off_default: "15:15"
+  feed_stale_seconds: 5
+  bad_tick_filter_pct: null   # [set] ignore a print this % away from last 1-min VWAP until confirmed
+  runs:                       # GitHub-hosted jobs cap at 6 h, so the day is two chained runs
+    - { name: am, start_ist: "08:40", stop_ist: "12:20" }
+    - { name: pm, start_ist: "12:15", stop_ist: "15:45" }
+
+instruments:
+  types: [equity, future, option]
+  exchanges: [NSE, BSE]
+  equity:
+    products: [intraday, delivery]       # delivery = swing, held across sessions
+  future:
+    expiries: [near, next, far]
+    roll_days_before_expiry: null        # [set]
+  option:
+    rights: [CE, PE]
+    expiries: [current_week, next_week, current_month, next_month]
+    strike_modes: [atm_offset, delta, premium, strike]
+    max_legs: 4
+    short_legs_require_stop: true
+
+regimes:                       # PM picks one per day; each maps to allowed sides
+  bull:     { sides: [long] }
+  neutral:  { sides: [long, short] }
+  bear:     { sides: [short] }
+  volatile: { sides: [long, short] }
+
+bot_defaults:                  # applied when the PM's text leaves a field out -> marked amber
+  side: long
+  regimes: [bull, neutral, volatile]
+  evaluate: on_bar_close
+  timeframe: 1m
+  window: { entries: ["09:30", "14:45"] }
+  size: { lots: 1, max_risk_inr: 10000 }           # start
+  limits:
+    max_open_lots: 2
+    per_symbol_per_day: 1
+    cooldown_after_stop_min: 15
+    max_trades_day: 10
+    daily_loss_inr: 25000                          # start: pause bot for the day
+    consecutive_losses: 4
+    consecutive_loss_pause_min: 60
+
+desk_limits:
+  daily_loss_cap_inr: 100000                       # start: flatten all, all bots off
+  margin_used_max_pct_of_capital: 50
+  max_lots_per_symbol_all_bots: 2
+  sector_max_pct_of_gross: 40                      # spec: banks <= 40% of gross
+  weekly_drawdown_inr: null                        # [set]
+  monthly_drawdown_inr: null                       # [set]
+
+parser:
+  model: claude-sonnet-5-5
+  max_tokens: 4000
+  vague_words: [strong, weak, big, small, near, around, about, roughly, approximately, sharp, sharply, huge, significant, decent, good, bad]
+
+stages: [draft, replay, paper, live, retired]
