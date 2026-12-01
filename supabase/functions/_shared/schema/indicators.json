@@ -26,7 +26,6 @@
   "oi_change_pct":  { "args": ["series", "tf"],        "returns": "pct",    "desc": "% change in OI over tf (F&O only)" },
   "iv":             { "args": ["series"],              "returns": "pct",    "desc": "implied volatility, % (options only)" },
   "delta":          { "args": ["series"],              "returns": "ratio",  "desc": "option delta (options only)" },
-  "pcr":            { "args": ["series"],              "returns": "ratio",  "desc": "put-call OI ratio of the underlying's nearest expiry" },
   "minutes_since_open": { "args": [],                  "returns": "count",  "desc": "minutes since 09:15" },
   "sector_index":   { "args": ["series"],              "returns": "series", "desc": "the sector index the stock belongs to" }
 }
