@@ -19,7 +19,7 @@ def b2():
                                 "right": {"fn": "ret", "args": [{"fn": "sector_index", "args": [{"ref": "sym"}]}, {"tf": "15m"}]}},
                                 "right": {"num": -0.8, "unit": "pct"}}},
         "exit": {"target_pct": 0.6, "stop_pct": 0.4, "time_stop_min": 20, "square_off": "15:15"},
-        "size": {"lots": 1, "max_risk_inr": 10000}, "limits": dict(LIMITS),
+        "size": {"lots": 1, "max_risk_inr": 10000, "capital_inr": 500000}, "limits": dict(LIMITS),
         "window": {"entries": ["09:30", "14:45"]},
     }
 
@@ -47,5 +47,5 @@ def test_indicator_registry_shared():
 
 
 def test_config_reports_open_set_items():
-    assert "desk.capital_inr" in config.missing_required()
+    assert config.missing_required() == []                   # all [set] values filled
     assert config.fyers_limits()["ws_symbols"] == 100

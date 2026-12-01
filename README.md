@@ -58,9 +58,10 @@ Scope: NSE/BSE **equities** (intraday + delivery swing), **futures** (stock + in
 ### Vercel
 Import `jprasham/bot-desk` → Root Directory **`web`** → Framework **Next.js** → Deploy. No environment variables.
 
-### Before the first session
-Fill the `[set]` values in `config/desk.yaml`: `desk.capital_inr`, `session.bad_tick_filter_pct`, `instruments.future.roll_days_before_expiry`.
-The Risk tab shows which ones are still empty.
+### Capital and filters
+Each strategy's author sets its capital in the Strategy tab (saved with the version). The margin check applies to
+each bot's own capital and to the total across bots that are on. Bad-price filter: 2% stocks/futures, 10% options;
+futures roll to next month 2 trading days before expiry (`config/desk.yaml`).
 
 ## Daily schedule (IST, Mon–Fri)
 `engine-session` fires at 08:23 and 12:07.

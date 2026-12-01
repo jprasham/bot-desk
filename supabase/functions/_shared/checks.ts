@@ -17,7 +17,7 @@ export interface Rule {
   entry: { condition: Cond; evaluate: string; timeframe: string };
   exit: { target_pct?: number | null; stop_pct?: number | null; trailing_stop_pct?: number | null; target_inr?: number | null;
           stop_inr?: number | null; time_stop_min?: number | null; hold_days?: number | null; square_off?: string | null; condition?: Cond | null };
-  size: { lots?: number; qty?: number; max_risk_inr: number };
+  size: { lots?: number; qty?: number; max_risk_inr: number; capital_inr?: number };
   limits: Record<string, number>;
   window: { entries: [string, string] };
   defaults_applied?: string[]; questions?: string[];
@@ -158,6 +158,7 @@ export function checkRule(rule: Rule, ruleText: string, cfg: DeskConfig, uni: Un
   if (t === "equity" && rule.size.lots) red("equity_lots", "/size", "cash equities are sized in quantity (qty), not lots");
   if (t !== "equity" && rule.size.qty) red("fno_qty", "/size", "F&O is sized in lots");
   if (!rule.size.lots && !rule.size.qty) red("no_size", "/size", "no position size");
+  if (!rule.size.capital_inr) red("no_capital", "/size/capital_inr", "set the capital for this strategy");
 
   // 6 — anything filled from desk defaults is amber.
   for (const d of defaults) amber("default_applied", `/${d.replaceAll(".", "/")}`, `${d} was not in your text — desk default used`);

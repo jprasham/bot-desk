@@ -68,6 +68,7 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
   const [product, setProduct] = useState<"intraday" | "delivery">("intraday");
   const [fexp, setFexp] = useState("near");
   const [legs, setLegs] = useState<Leg[]>([]);
+  const [capital, setCapital] = useState<string>("");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState<"parse" | "save" | null>(null);
   const [res, setRes] = useState<ParseResult | null>(null);
@@ -83,6 +84,7 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
     const i = v.rule.instrument as { type: IType; exchange: "NSE" | "BSE"; underlyings: string[]; product?: "intraday" | "delivery"; future_expiry?: string; legs?: Leg[] };
     setType(i.type); setExchange(i.exchange); setUnds(i.underlyings); setProduct(i.product ?? "intraday");
     setFexp(i.future_expiry ?? "near"); setLegs(i.legs ?? []); setText(v.rule_text);
+    setCapital(String((v.rule.size as { capital_inr?: number })?.capital_inr ?? ""));
     setName(live.strategies.find((s) => s.id === id)?.name ?? "");
   };
 
@@ -90,7 +92,8 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
     type, exchange, underlyings: unds,
     ...(type === "equity" ? { product } : {}), ...(type === "future" ? { future_expiry: fexp } : {}),
     ...(type === "option" && legs.length ? { legs } : {}),
-  }), [type, exchange, unds, product, fexp, legs]);
+    ...(Number(capital) > 0 ? { capital_inr: Number(capital) } : {}),
+  }), [type, exchange, unds, product, fexp, legs, capital]);
 
   const parse = async () => {
     setBusy("parse"); setErr(null); setRes(null); setSaved(null); setConfirm(false);
@@ -158,6 +161,10 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
                 {(["NSE", "BSE"] as const).map((x) => <button key={x} className={`pill ${exchange === x ? "on" : ""}`} onClick={() => setExchange(x)}>{x}</button>)}
               </div></div>
             </div>
+            <div><div className="lbl">Capital for this strategy (₹)</div>
+              <input type="number" min={1} step="any" value={capital} onChange={(e) => setCapital(e.target.value)} placeholder="e.g. 500000" style={{ width: 180 }} />
+              {Number(capital) > 0 && <span className="muted" style={{ marginLeft: 8, fontSize: 12 }}>₹{Number(capital).toLocaleString("en-IN")} · margin cap {desk.desk_limits.margin_used_max_pct_of_capital}% = ₹{Math.round(Number(capital) * desk.desk_limits.margin_used_max_pct_of_capital / 100).toLocaleString("en-IN")}</span>}
+            </div>
             <div><div className="lbl">Underlying(s)</div><UnderlyingPicker type={type} exchange={exchange} value={unds} onChange={setUnds} /></div>
             {type === "equity" && <div><div className="lbl">Product</div><div className="pills">
               {(["intraday", "delivery"] as const).map((p) => <button key={p} className={`pill ${product === p ? "on" : ""}`} onClick={() => setProduct(p)}>{p === "delivery" ? "Delivery (swing)" : "Intraday"}</button>)}
@@ -180,7 +187,7 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
             <span className="muted" style={{ fontSize: 12 }}>State every number yourself — anything the parser would have to guess comes back red.</span>
             <div className="row">
               {!text && <button className="btn ghost" onClick={() => setText(EXAMPLES[type])}>Use example</button>}
-              <button className="btn" disabled={!isPm || !unds.length || text.trim().length < 5 || busy !== null} onClick={parse}>
+              <button className="btn" disabled={!isPm || !unds.length || !(Number(capital) > 0) || text.trim().length < 5 || busy !== null} onClick={parse}>
                 {busy === "parse" ? "Reading…" : "Parse & check"}</button>
             </div>
           </div>
@@ -202,6 +209,7 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
                 <div className="muted" style={{ fontSize: 12 }}>checked {r.entry?.evaluate?.replaceAll("_", " ")} · {r.entry?.timeframe} bars</div></dd>
               <dt>Exit</dt><dd>{exitSummary(r.exit ?? {})}</dd>
               <dt>Size</dt><dd>{r.size?.lots ? `${r.size.lots} lot(s)` : r.size?.qty ? `${r.size.qty} shares` : <span className="down">not stated</span>} · max risk ₹{Number(r.size?.max_risk_inr ?? 0).toLocaleString("en-IN")}</dd>
+              <dt>Capital</dt><dd>{r.size?.capital_inr ? `₹${Number(r.size.capital_inr).toLocaleString("en-IN")}` : <span className="down">not set</span>}</dd>
               <dt>Entry window</dt><dd>{r.window?.entries?.join(" – ")}</dd>
               <dt>Limits</dt><dd className="muted" style={{ fontSize: 12 }}>{Object.entries(r.limits ?? {}).map(([k, v]) => `${k.replaceAll("_", " ")} ${v}`).join(" · ")}</dd>
             </dl>

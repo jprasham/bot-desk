@@ -41,7 +41,8 @@
       "properties": {
         "lots": { "type": "integer", "minimum": 1 },
         "qty": { "type": "integer", "minimum": 1 },
-        "max_risk_inr": { "type": "number", "exclusiveMinimum": 0 }
+        "max_risk_inr": { "type": "number", "exclusiveMinimum": 0 },
+        "capital_inr": { "type": "number", "exclusiveMinimum": 0, "description": "Capital set by the strategy's author; margin check is a % of it." }
       }
     },
     "limits": {

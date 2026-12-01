@@ -19,9 +19,6 @@ FUT, IDX, EQ = "NSE:HDFCBANK26DECFUT", "NSE:NIFTYBANK-INDEX", "NSE:HDFCBANK-EQ"
 
 def cfg():
     c = copy.deepcopy(config.load())
-    c["desk"]["capital_inr"] = 50_00_000
-    c["session"]["bad_tick_filter_pct"] = 5
-    c["instruments"]["future"]["roll_days_before_expiry"] = 2
     return c
 
 
@@ -34,7 +31,7 @@ def b2_rule(**exit_over):
                       "condition": {"op": "<=", "left": {"op": "-", "left": {"fn": "ret", "args": [{"ref": "sym"}, {"tf": "15m"}]},
                                     "right": {"fn": "ret", "args": [{"fn": "sector_index", "args": [{"ref": "sym"}]}, {"tf": "15m"}]}},
                                     "right": {"num": -0.8, "unit": "pct"}}},
-            "exit": x, "size": {"lots": 1, "max_risk_inr": 10000},
+            "exit": x, "size": {"lots": 1, "max_risk_inr": 10000, "capital_inr": 50_00_000},
             "limits": {"max_open_lots": 2, "per_symbol_per_day": 1, "cooldown_after_stop_min": 15, "max_trades_day": 10,
                        "daily_loss_inr": 25000, "consecutive_losses": 4, "consecutive_loss_pause_min": 60},
             "window": {"entries": ["09:30", "14:45"]}}
@@ -194,7 +191,7 @@ def test_bad_tick_ignored_until_confirmed():
     s = store()
     e = started(s)
     run(e, T(9, 14), T(9, 20))
-    e.on_tick(FUT, T(9, 20, 5), {"ltp": 1500})                 # one wild print
+    e.on_tick(FUT, T(9, 20, 5), {"ltp": 1500})                 # one wild print (> 2% for futures)
     assert e.ltp(FUT) != 1500
     e.on_tick(FUT, T(9, 20, 6), {"ltp": 1502})                 # a second print near it confirms the move
     assert e.ltp(FUT) == 1502
@@ -240,3 +237,27 @@ def test_spec_replay_of_recorded_ticks_reproduces_paper_trades():
     replay_rows(e2, rows)
     replay = [(f["ts"], f["symbol"], f["side"], f["qty"], f["price"]) for f in s2.fills]
     assert paper and replay == paper
+
+
+def test_bot_capital_caps_margin():
+    rule = b2_rule()
+    rule["size"]["capital_inr"] = 1_00_000                  # 50% = ₹50k margin; one lot needs ≈ ₹1.84L
+    s = store(rule=rule)
+    e = started(s)
+    run(e, T(9, 14), T(9, 33))
+    rej = [x for x in s.signals if not x["approved"]]
+    assert rej and rej[0]["reject_check"] == "desk_limits" and "this bot's capital" in rej[0]["reject_reason"]
+
+
+def test_option_bad_tick_threshold_is_wider():
+    s = store()
+    e = started(s)
+    run(e, T(9, 14), T(9, 20))
+    from botdesk.contracts import Contract
+    sym = "NSE:NIFTY26D0826000CE"
+    e.contract_info[sym] = Contract(sym, "NIFTY", "NSE:NIFTY50-INDEX", "option", "NSE", 75)
+    for i in range(3):
+        e.on_tick(sym, T(9, 18, i * 20), {"ltp": 100.0})
+    e.on_timer(T(9, 19))
+    e.on_tick(sym, T(9, 19, 5), {"ltp": 107.0})               # +7%: fine for an option (10%), would be bad for a future
+    assert e.ltp(sym) == 107.0

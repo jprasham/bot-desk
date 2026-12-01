@@ -23,7 +23,6 @@ export function RiskTab({ live }: { live: Live }) {
   const deskLoss = Math.max(0, -deskNow);
   const c = live.controls;
   const missing = [
-    !desk.desk.capital_inr && "desk.capital_inr",
     desk.session.bad_tick_filter_pct == null && "session.bad_tick_filter_pct",
     desk.instruments.future.roll_days_before_expiry == null && "instruments.future.roll_days_before_expiry",
   ].filter(Boolean);
@@ -62,7 +61,9 @@ export function RiskTab({ live }: { live: Live }) {
           <h3>Desk layer</h3>
           <dl className="dl">
             <dt>Daily cap</dt><dd>{bar(deskLoss, dl.daily_loss_cap_inr)}{inr(deskNow)} of −₹{dl.daily_loss_cap_inr.toLocaleString("en-IN")}</dd>
-            <dt>Margin cap</dt><dd>{dl.margin_used_max_pct_of_capital}% of capital</dd>
+            <dt>Margin cap</dt><dd>{dl.margin_used_max_pct_of_capital}% of each bot’s capital and of the desk total</dd>
+            <dt>Bad-price filter</dt><dd>{Object.entries(desk.session.bad_tick_filter_pct as Record<string, number>).map(([k, v]) => `${k} ${v}%`).join(" · ")}</dd>
+            <dt>Futures roll</dt><dd>next month’s contract {desk.instruments.future.roll_days_before_expiry} trading days before expiry</dd>
             <dt>Per-stock lots</dt><dd>≤ {dl.max_lots_per_symbol_all_bots} lots across bots</dd>
             <dt>Sector cap</dt><dd>≤ {dl.sector_max_pct_of_gross}% of gross</dd>
             <dt>PM controls</dt><dd>{c ? `${c.trade_today ? "trading" : "stood down"} · ${c.regime} · ${c.direction} · max ${c.max_lots} lot(s)` : "—"}</dd>

@@ -28,7 +28,7 @@ const b2Output = (): ParseOutput => ({
   exit: { ...blank().exit, target_pct: 0.6, stop_pct: 0.4, time_stop_min: 20 },
   size: { lots: 1, qty: null, max_risk_inr: null },
 });
-const fut: Picked = { type: "future", exchange: "NSE", underlyings: ["HDFCBANK"], future_expiry: "near" };
+const fut: Picked = { type: "future", exchange: "NSE", underlyings: ["HDFCBANK"], future_expiry: "near", capital_inr: 500000 };
 
 const data: UniverseData = {
   loaded: true, indexUnderlyings: cfg.fyers.index_underlyings,
@@ -123,4 +123,9 @@ test("parser: system prompt lists every indicator and the never-invent rule", ()
   const p = systemPrompt(cfg);
   for (const k of ["ret", "vwap", "orb_high", "iv", "sector_index"]) assert.ok(p.includes(`- ${k}(`));
   assert.match(p, /Never invent a number/);
+});
+
+test("builder: capital comes from the author, never from the text or a default", () => {
+  assert.equal(buildRule(b2Output(), fut, cfg).size.capital_inr, 500000);
+  assert.equal(buildRule(b2Output(), { ...fut, capital_inr: undefined }, cfg).size.capital_inr, undefined);
 });

@@ -61,6 +61,7 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
             <dt>Entry</dt><dd><span className="code">{render(r.entry.condition)}</span></dd>
             <dt>Exit</dt><dd>{exitSummary(r.exit)}</dd>
             <dt>Size</dt><dd>{r.size.lots ? `${r.size.lots} lot(s)` : `${r.size.qty} shares`} · max risk ₹{Number(r.size.max_risk_inr).toLocaleString("en-IN")}</dd>
+            <dt>Capital</dt><dd>{r.size.capital_inr ? `₹${Number(r.size.capital_inr).toLocaleString("en-IN")}` : "not set"}</dd>
             <dt>Window · regimes</dt><dd>{r.window.entries.join("–")} · {r.regimes.join(", ")}</dd>
           </dl>}
         </div>
@@ -117,9 +118,9 @@ export function BotsTab({ live, isPm, focus, setFocus }: { live: Live; isPm: boo
       <h3>Bot library</h3>
       {err && <div className="err">{err}</div>}
       <table>
-        <thead><tr><th>Bot</th><th>Created by</th><th>Instrument</th><th>Stage</th><th>Version</th><th>Checks</th><th>Status</th><th>Trades</th><th>P&L today</th><th>On</th></tr></thead>
+        <thead><tr><th>Bot</th><th>Created by</th><th>Instrument</th><th>Capital</th><th>Stage</th><th>Version</th><th>Checks</th><th>Status</th><th>Trades</th><th>P&L today</th><th>On</th></tr></thead>
         <tbody>
-          {live.strategies.length === 0 && <tr><td colSpan={10} className="muted">No bots yet.</td></tr>}
+          {live.strategies.length === 0 && <tr><td colSpan={11} className="muted">No bots yet.</td></tr>}
           {live.strategies.map((s) => {
             const v = live.versions[s.id];
             const st = live.states[s.id];
@@ -129,6 +130,7 @@ export function BotsTab({ live, isPm, focus, setFocus }: { live: Live; isPm: boo
                 <td><b>{s.name}</b></td>
                 <td className="muted" style={{ fontSize: 12 }}>{s.created_by_email ?? "—"}</td>
                 <td className="muted" style={{ fontSize: 12 }}>{v ? instrumentSummary(v.rule.instrument as Record<string, unknown>) : "—"}</td>
+                <td>{v && (v.rule.size as { capital_inr?: number })?.capital_inr ? `₹${Number((v.rule.size as { capital_inr: number }).capital_inr).toLocaleString("en-IN")}` : "—"}</td>
                 <td>{s.stage}</td><td>v{v?.version} · {v?.effective_from}</td>
                 <td>{v && <span className={`badge ${v.check_status}`}>{v.check_status}</span>}</td>
                 <td>{s.enabled ? st?.status ?? "scanning" : "off"}</td><td>{st?.trades_today ?? 0}</td>

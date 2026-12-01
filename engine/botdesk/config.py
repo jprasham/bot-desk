@@ -27,7 +27,6 @@ def missing_required(cfg: dict | None = None) -> list[str]:
     """[set] values that must be filled before a paper session can start."""
     cfg = cfg or load()
     required = {
-        "desk.capital_inr": cfg["desk"].get("capital_inr"),
         "session.bad_tick_filter_pct": cfg["session"].get("bad_tick_filter_pct"),
         "instruments.future.roll_days_before_expiry": cfg["instruments"]["future"].get("roll_days_before_expiry"),
     }

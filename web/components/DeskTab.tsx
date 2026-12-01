@@ -39,6 +39,8 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
   const on = paper.filter((s) => s.enabled).length;
   const nifty = live.prices[desk.index_symbols.nifty];
   const cap = desk.desk_limits.daily_loss_cap_inr;
+  const deskCapital = paper.filter((s) => s.enabled)
+    .reduce((a, s) => a + Number((live.versions[s.id]?.rule.size as { capital_inr?: number } | undefined)?.capital_inr ?? 0), 0);
   const used = deskPnl.now != null && deskPnl.now < 0 ? Math.round((-deskPnl.now / cap) * 100) : 0;
 
   const pill = (label: string, active: boolean, patch: Record<string, unknown>) =>
@@ -126,7 +128,8 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
             <dt>Desk cap</dt><dd>₹{cap.toLocaleString("en-IN")} · {used}% used</dd>
             <dt>Bot daily limit</dt><dd>₹{desk.bot_defaults.limits.daily_loss_inr.toLocaleString("en-IN")} (default)</dd>
             <dt>Per trade</dt><dd>{desk.bot_defaults.size.lots} lot · risk ≤ ₹{desk.bot_defaults.size.max_risk_inr.toLocaleString("en-IN")}</dd>
-            <dt>Margin cap</dt><dd>{desk.desk_limits.margin_used_max_pct_of_capital}% of capital{desk.desk.capital_inr ? ` (₹${Number(desk.desk.capital_inr).toLocaleString("en-IN")})` : " — capital not set"}</dd>
+            <dt>Capital</dt><dd>₹{deskCapital.toLocaleString("en-IN")} across bots that are on</dd>
+            <dt>Margin cap</dt><dd>{desk.desk_limits.margin_used_max_pct_of_capital}% of each bot’s capital and of the total</dd>
             <dt>Fyers feed</dt><dd>{desk.plan} plan · {desk.ws_limit} symbols max</dd>
           </dl>
         </div>

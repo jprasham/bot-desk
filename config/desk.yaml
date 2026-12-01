@@ -7,7 +7,8 @@ desk:
   name: Bot Desk
   mode: paper                 # phase 1 is paper only
   timezone: Asia/Kolkata
-  capital_inr: null           # [set] required: margin-used check is a % of this
+  # Capital is set per strategy by whoever defines it (rule.size.capital_inr). The desk total is the sum over
+  # live bots; the margin check applies to each bot's own capital and to that total.
 
 fyers:
   plan: standard              # standard | prime  -> picks the limits block below
@@ -57,7 +58,8 @@ session:
   market_close: "15:30"
   square_off_default: "15:15"
   feed_stale_seconds: 5
-  bad_tick_filter_pct: null   # [set] ignore a print this % away from last 1-min VWAP until confirmed
+  # Ignore a print this % away from the last 1-minute average price until a second print confirms it.
+  bad_tick_filter_pct: { equity: 2, future: 2, option: 10, index: 2 }
   runs:                       # GitHub-hosted jobs cap at 6 h, so the day is two chained runs
     - { name: am, start_ist: "08:40", stop_ist: "12:20" }
     - { name: pm, start_ist: "12:15", stop_ist: "15:45" }
@@ -69,7 +71,7 @@ instruments:
     products: [intraday, delivery]       # delivery = swing, held across sessions
   future:
     expiries: [near, next, far]
-    roll_days_before_expiry: null        # [set]
+    roll_days_before_expiry: 2           # trade next month's contract in the last 2 trading days
   option:
     rights: [CE, PE]
     expiries: [current_week, next_week, current_month, next_month]
@@ -101,7 +103,7 @@ bot_defaults:                  # applied when the PM's text leaves a field out -
 
 desk_limits:
   daily_loss_cap_inr: 100000                       # start: flatten all, all bots off
-  margin_used_max_pct_of_capital: 50
+  margin_used_max_pct_of_capital: 50              # of each bot's capital, and of the desk total
   max_lots_per_symbol_all_bots: 2
   sector_max_pct_of_gross: 40                      # spec: banks <= 40% of gross
   weekly_drawdown_inr: null                        # [set]

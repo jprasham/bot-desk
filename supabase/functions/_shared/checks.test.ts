@@ -36,7 +36,7 @@ function b2(): Rule {
                    right: { num: -0.8, unit: "pct" } },
     },
     exit: { target_pct: 0.6, stop_pct: 0.4, time_stop_min: 20, square_off: "15:15" },
-    size: { lots: 1, max_risk_inr: 10000 },
+    size: { lots: 1, max_risk_inr: 10000, capital_inr: 500000 },
     limits: { ...LIMITS }, window: { entries: ["09:30", "14:45"] }, defaults_applied: [], questions: [],
   };
 }
@@ -138,7 +138,7 @@ function straddle(): Rule {
     entry: { evaluate: "on_bar_close", timeframe: "1m",
              condition: { op: "<", left: { fn: "ltp", args: [{ ref: "india_vix" }] }, right: { num: 13, unit: "abs" } } },
     exit: { time_stop_min: 90, square_off: "15:15" },
-    size: { lots: 1, max_risk_inr: 10000 }, limits: { ...LIMITS }, window: { entries: ["09:30", "14:45"] },
+    size: { lots: 1, max_risk_inr: 10000, capital_inr: 500000 }, limits: { ...LIMITS }, window: { entries: ["09:30", "14:45"] },
   };
 }
 
@@ -176,7 +176,7 @@ function swing(): Rule {
              condition: { op: "crosses_above", left: { fn: "ema", args: [{ ref: "sym" }, { int: 20 }, { tf: "1d" }] },
                           right: { fn: "ema", args: [{ ref: "sym" }, { int: 50 }, { tf: "1d" }] } } },
     exit: { stop_pct: 5, hold_days: 10, square_off: null },
-    size: { qty: 10, max_risk_inr: 10000 }, limits: { ...LIMITS }, window: { entries: ["09:30", "15:15"] },
+    size: { qty: 10, max_risk_inr: 10000, capital_inr: 500000 }, limits: { ...LIMITS }, window: { entries: ["09:30", "15:15"] },
   };
 }
 
@@ -196,4 +196,10 @@ test("explicit ticker in a condition must exist", () => {
   const rule = swing();
   rule.entry.condition = { op: ">", left: { fn: "day_ret", args: [{ ref: "NSE:NOSUCH-EQ" }] }, right: { num: 5, unit: "pct" } };
   assert.ok(codes(checkRule(rule, SWING_TEXT, cfg, uni)).includes("red:not_in_universe"));
+});
+
+test("strategy without its own capital -> red", () => {
+  const rule = b2();
+  delete rule.size.capital_inr;
+  assert.ok(codes(checkRule(rule, B2_TEXT, cfg, uni)).includes("red:no_capital"));
 });

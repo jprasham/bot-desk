@@ -28,6 +28,7 @@ class EntryRequest:
     sector: str | None
     is_stock_fno: bool
     instrument_type: str = "future"
+    capital: float = 0.0          # this bot's capital (set by its author)
 
 
 @dataclass
@@ -60,6 +61,7 @@ class DeskView:
     circuit: dict = field(default_factory=dict)     # symbol -> (lower, upper)
     freeze_qty: dict = field(default_factory=dict)  # symbol -> max qty per order
     last_price: dict = field(default_factory=dict)
+    margin_by_bot: dict = field(default_factory=dict)
 
 
 def check_entry(req: EntryRequest, rule: dict, bot: BotState, desk: DeskView, desk_cfg: dict, now: int) -> Decision:
@@ -99,9 +101,14 @@ def check_entry(req: EntryRequest, rule: dict, bot: BotState, desk: DeskView, de
     if risk is not None and risk > rule["size"]["max_risk_inr"]:
         return Decision(False, "bot_limits", f"stop x size ≈ ₹{risk:,.0f} > max risk ₹{rule['size']['max_risk_inr']:,.0f}")
 
-    # 5 desk limits
+    # 5 desk limits — margin against the bot's own capital, then against the desk total
     dl = desk_cfg["desk_limits"]
-    if desk.margin_used + req.margin > desk.capital * dl["margin_used_max_pct_of_capital"] / 100:
+    pct = dl["margin_used_max_pct_of_capital"]
+    if not req.capital:
+        return Decision(False, "desk_limits", "strategy has no capital set")
+    if desk.margin_by_bot.get(req.strategy_id, 0) + req.margin > req.capital * pct / 100:
+        return Decision(False, "desk_limits", f"margin above {pct}% of this bot's capital ₹{req.capital:,.0f}")
+    if desk.margin_used + req.margin > desk.capital * pct / 100:
         return Decision(False, "desk_limits", "desk margin cap")
     if req.instrument_type != "equity" and desk.lots_by_underlying.get(req.underlying, 0) + req.lots > dl["max_lots_per_symbol_all_bots"]:
         return Decision(False, "desk_limits", f"{req.underlying}: lots cap across bots")

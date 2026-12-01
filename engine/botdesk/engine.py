@@ -264,7 +264,10 @@ class Engine:
                         self._try_entry(b, t)
 
     def _tick_ok(self, symbol: str, ltp: float) -> bool:
-        pct = self.cfg["session"].get("bad_tick_filter_pct")
+        pcts = self.cfg["session"].get("bad_tick_filter_pct")
+        c = self.contract_info.get(symbol)
+        kind = c.type if c else ("index" if symbol.endswith("-INDEX") else "equity")
+        pct = pcts.get(kind) if isinstance(pcts, dict) else pcts
         d = self.market.data.get(symbol)
         if not pct or not d or not d.minute:
             return True
@@ -454,7 +457,7 @@ class Engine:
                             lots=lots, lot_size=lot, price=ref_px, stop_pct=rule["exit"].get("stop_pct"),
                             stop_inr=rule["exit"].get("stop_inr"), notional=notional, margin=margin,
                             sector=self.sector.get(t.underlying), is_stock_fno=t.type != "equity" and not is_index,
-                            instrument_type=t.type)
+                            instrument_type=t.type, capital=float(rule["size"].get("capital_inr") or 0))
 
     def _segment(self, bot: Bot, c: Contract) -> str:
         if c.type == "equity":
@@ -714,7 +717,7 @@ class Engine:
         self.store.insert_pnl_points(pts)
 
     def _desk_view(self) -> DeskView:
-        gross, net, margin, sector, lots_u, lots_b = 0.0, 0.0, 0.0, {}, {}, {}
+        gross, net, margin, sector, lots_u, lots_b, by_bot = 0.0, 0.0, 0.0, {}, {}, {}, {}
         mcfg = self.cfg["margin_estimate"]
         for g in self.groups.values():
             for sym, leg in g.legs.items():
@@ -726,11 +729,13 @@ class Engine:
                 net += notional if (leg.get("qty") or leg.get("target_qty", 0)) > 0 else -notional
                 idx = g.underlying in self.cfg["fyers"]["index_underlyings"]
                 if leg["segment"] == "future" or (leg["segment"] == "option" and (leg.get("qty") or leg.get("target_qty", 0)) < 0):
-                    margin += notional * mcfg["future_pct_of_notional"]["index" if idx else "stock"] / 100
+                    m = notional * mcfg["future_pct_of_notional"]["index" if idx else "stock"] / 100
                 elif leg["segment"] == "option":
-                    margin += (leg["avg"] or self.ltp(sym) or 0) * units
+                    m = (leg["avg"] or self.ltp(sym) or 0) * units
                 else:
-                    margin += notional * (mcfg["equity_delivery_pct"] if leg["segment"] == "equity_delivery" else mcfg["equity_intraday_pct"]) / 100
+                    m = notional * (mcfg["equity_delivery_pct"] if leg["segment"] == "equity_delivery" else mcfg["equity_intraday_pct"]) / 100
+                margin += m
+                by_bot[g.bot_id] = by_bot.get(g.bot_id, 0) + m
                 sec = self.sector.get(g.underlying)
                 if sec:
                     sector[sec] = sector.get(sec, 0) + notional
@@ -740,7 +745,8 @@ class Engine:
                     lots_b[g.bot_id] = lots_b.get(g.bot_id, 0) + lots
         circuit = {s: (d.snap["lower_circuit"], d.snap["upper_circuit"]) for s, d in self.market.data.items()
                    if d.snap.get("lower_circuit") and d.snap.get("upper_circuit")}
-        return DeskView(controls=self.controls, halted_reason=self.halted, capital=float(self.cfg["desk"]["capital_inr"] or 0),
+        capital = sum(float(b.rule["size"].get("capital_inr") or 0) for b in self.bots.values() if b.enabled)
+        return DeskView(controls=self.controls, halted_reason=self.halted, capital=capital, margin_by_bot=by_bot,
                         margin_used=margin, gross=gross, net=net, sector_gross=sector, lots_by_underlying=lots_u,
                         open_lots_by_bot={k: math.ceil(v) for k, v in lots_b.items()}, feed_ok=self.feed_ok, ban_list=self.ban,
                         ban_required=self.cfg["reference"]["ban_list_required"], circuit=circuit,

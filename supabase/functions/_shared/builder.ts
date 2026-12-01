@@ -10,6 +10,7 @@ export interface Picked {
   product?: "intraday" | "delivery";
   future_expiry?: "near" | "next" | "far";
   legs?: Leg[];
+  capital_inr?: number;           // entered by the strategy's author, never parsed or defaulted
 }
 
 /** What the parser returns. Every field is nullable: null means "not in the PM's text". */
@@ -81,6 +82,7 @@ export function buildRule(p: ParseOutput, picked: Picked, cfg: BuilderConfig): R
   };
 
   const size: Rule["size"] = { max_risk_inr: pick(p.size.max_risk_inr, d.size.max_risk_inr, "size.max_risk_inr") };
+  if (picked.capital_inr && picked.capital_inr > 0) size.capital_inr = picked.capital_inr;
   if (picked.type === "equity") { if (p.size.qty) size.qty = p.size.qty; }          // no default qty: stated or red
   else size.lots = pick(p.size.lots, d.size.lots, "size.lots");
 
