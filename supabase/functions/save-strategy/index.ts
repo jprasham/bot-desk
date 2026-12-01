@@ -12,7 +12,7 @@ const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "_").repla
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
-    const { userId, admin } = await requirePm(req);
+    const { userId, email, admin } = await requirePm(req);
     const body = await req.json();
 
     const { data: pr, error } = await admin.from("parse_requests").select("*")
@@ -38,10 +38,10 @@ Deno.serve(async (req) => {
       const { data: clash } = await admin.from("strategies").select("slug").like("slug", `${slug}%`);
       if (clash?.some((c) => c.slug === slug)) slug = `${slug}_${(clash?.length ?? 0) + 1}`;
       const { data: s, error: e } = await admin.from("strategies")
-        .insert({ slug, name, stage: "paper", enabled: true, created_by: userId }).select("id").single();
+        .insert({ slug, name, stage: "paper", enabled: true, created_by: userId, created_by_email: email }).select("id").single();
       if (e) throw new HttpError(500, e.message);
       strategyId = s.id;
-      await admin.from("stage_changes").insert({ strategy_id: strategyId, from_stage: null, to_stage: "paper", reason: "created", changed_by: userId });
+      await admin.from("stage_changes").insert({ strategy_id: strategyId, from_stage: null, to_stage: "paper", reason: "created", changed_by: userId, changed_by_email: email });
     }
 
     const { data: last } = await admin.from("strategy_versions").select("version").eq("strategy_id", strategyId)
@@ -53,12 +53,12 @@ Deno.serve(async (req) => {
       strategy_id: strategyId, version, rule_text: pr.rule_text, rule,
       check_status: check.status, check_findings: check.findings,
       amber_confirmed_by: check.status === "amber" ? userId : null,
-      effective_from, created_by: userId,
+      effective_from, created_by: userId, created_by_email: email,
     }).select("id, version, effective_from").single();
     if (ve) throw new HttpError(500, ve.message);
     await admin.from("strategies").update({ name }).eq("id", strategyId);
     await admin.from("events").insert({ kind: "system", strategy_id: strategyId,
-      message: `${name} v${version} saved (${check.status}) — trades from ${effective_from}` });
+      message: `${name} v${version} saved by ${email ?? "unknown"} (${check.status}) — trades from ${effective_from}` });
 
     return json({ strategy: { id: strategyId, name }, version: v, check });
   } catch (e) {

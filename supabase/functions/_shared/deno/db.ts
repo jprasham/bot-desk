@@ -26,8 +26,10 @@ function key(newVar: string, legacyVar: string): string {
   return env(legacyVar);
 }
 
-/** The caller must be signed in and have the PM role. Returns their id and a service-role client. */
-export async function requirePm(req: Request): Promise<{ userId: string; admin: SupabaseClient }> {
+export const serviceKey = () => key("SUPABASE_SECRET_KEYS", "SUPABASE_SERVICE_ROLE_KEY");
+
+/** The caller must be signed in and have the PM role. Returns their id, email and a service-role client. */
+export async function requirePm(req: Request): Promise<{ userId: string; email: string | null; admin: SupabaseClient }> {
   const auth = req.headers.get("Authorization");
   if (!auth) throw new HttpError(401, "sign in first");
   const asUser = createClient(env("SUPABASE_URL"), key("SUPABASE_PUBLISHABLE_KEYS", "SUPABASE_ANON_KEY"), { global: { headers: { Authorization: auth } } });
@@ -36,8 +38,8 @@ export async function requirePm(req: Request): Promise<{ userId: string; admin: 
   const { data: pm, error: e2 } = await asUser.rpc("is_pm");
   if (e2) throw new HttpError(500, e2.message);
   if (!pm) throw new HttpError(403, "only the PM can define strategies");
-  const admin = createClient(env("SUPABASE_URL"), key("SUPABASE_SECRET_KEYS", "SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
-  return { userId: u.user.id, admin };
+  const admin = createClient(env("SUPABASE_URL"), serviceKey(), { auth: { persistSession: false } });
+  return { userId: u.user.id, email: u.user.email ?? null, admin };
 }
 
 /** Loads exactly the reference rows the checks need for this rule. */

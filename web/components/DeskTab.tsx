@@ -47,7 +47,7 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
   return (
     <div className="grid" style={{ gap: 12 }}>
       <div className="card">
-        <h3>PM controls · today {c && <span className="muted" style={{ fontWeight: 400 }}>— last change {hhmm(c.updated_at)}: {c.reason}</span>}</h3>
+        <h3>PM controls · today {c && <span className="muted" style={{ fontWeight: 400 }}>— last change {hhmm(c.updated_at)}{c.updated_by_email ? ` by ${c.updated_by_email}` : ""}: {c.reason}</span>}</h3>
         {c && (
           <div className="row" style={{ gap: 26 }}>
             <div><div className="lbl">Today</div><div className="pills">

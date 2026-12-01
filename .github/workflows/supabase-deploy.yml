@@ -55,4 +55,4 @@ jobs:
           supabase secrets set --remote="${{ secrets.SUPABASE_PROJECT_REF }}" --env-file "$RUNNER_TEMP/fn.env" --yes
           rm -f "$RUNNER_TEMP/fn.env"
       - name: Deploy functions
-        run: supabase functions deploy parse-strategy save-strategy --remote="${{ secrets.SUPABASE_PROJECT_REF }}" --use-api --no-verify-jwt --import-map supabase/functions/deno.json --yes
+        run: supabase functions deploy enter parse-strategy save-strategy --remote="${{ secrets.SUPABASE_PROJECT_REF }}" --use-api --no-verify-jwt --import-map supabase/functions/deno.json --yes

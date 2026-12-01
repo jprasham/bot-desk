@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import type { Session } from "@supabase/supabase-js";
+import { FunctionsHttpError, type Session } from "@supabase/supabase-js";
 import { BotsTab } from "@/components/BotsTab";
 import { DeskTab } from "@/components/DeskTab";
 import { RiskTab } from "@/components/RiskTab";
@@ -12,29 +12,31 @@ import { desk, supabase } from "@/lib/supabase";
 const TABS = ["Desk", "Strategy", "Bots", "Risk"] as const;
 type Tab = (typeof TABS)[number];
 
-function SignIn() {
+function EnterEmail() {
   const [email, setEmail] = useState("");
-  const [pw, setPw] = useState("");
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const go = async (mode: "in" | "up") => {
-    setMsg(null);
-    const r = mode === "in" ? await supabase.auth.signInWithPassword({ email, password: pw })
-                            : await supabase.auth.signUp({ email, password: pw, options: { emailRedirectTo: window.location.origin } });
+  const go = async () => {
+    const e = email.trim().toLowerCase();
+    if (!e) { setMsg("Enter your email."); return; }
+    setBusy(true); setMsg(null);
+    const { data, error } = await supabase.functions.invoke("enter", { body: { email: e } });
+    if (error) {
+      const payload = error instanceof FunctionsHttpError ? await error.context.json().catch(() => ({})) : {};
+      setMsg(payload.error ?? error.message); setBusy(false); return;
+    }
+    const r = await supabase.auth.verifyOtp({ token_hash: data.token_hash, type: "magiclink" });
     if (r.error) setMsg(r.error.message);
-    else if (mode === "up" && !r.data.session) setMsg("Check your email to confirm, then sign in.");
+    setBusy(false);
   };
   return (
     <div className="center card">
-      <h3>Bot Desk — sign in</h3>
+      <h3>Bot Desk</h3>
       <p className="muted" style={{ marginTop: 0, fontSize: 13 }}>{desk.access.signup_hint}</p>
       <div className="grid" style={{ gap: 8 }}>
-        <input type="email" placeholder="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-        <input type="password" placeholder="password" value={pw} onChange={(e) => setPw(e.target.value)}
-               onKeyDown={(e) => e.key === "Enter" && go("in")} />
-        <div className="row">
-          <button className="btn" onClick={() => go("in")}>Sign in</button>
-          <button className="btn ghost" onClick={() => go("up")}>Create account</button>
-        </div>
+        <input type="email" placeholder="name@deloreanpartners.com" value={email} autoFocus
+               onChange={(ev) => setEmail(ev.target.value)} onKeyDown={(ev) => ev.key === "Enter" && go()} />
+        <div className="row"><button className="btn" disabled={busy} onClick={go}>{busy ? "Opening…" : "Continue"}</button></div>
         {msg && <div className="err">{msg}</div>}
       </div>
     </div>
@@ -61,11 +63,11 @@ export default function Page() {
 
   const live = useLive(!!session && !!role);
   if (!ready) return null;
-  if (!session) return <SignIn />;
+  if (!session) return <EnterEmail />;
   if (!role) return (
     <div className="center card">
       <h3>Waiting for access</h3>
-      <p className="muted">Signed in as {session.user.email}. This address doesn’t get access automatically — ask the PM to add this user id to <span className="code">app_users</span>:</p>
+      <p className="muted">{session.user.email} isn’t on the access list. Ask the PM to add this user id to <span className="code">app_users</span>:</p>
       <p className="code" style={{ wordBreak: "break-all" }}>{session.user.id}</p>
       <button className="btn ghost" onClick={() => supabase.auth.signOut()}>Sign out</button>
     </div>
@@ -87,7 +89,7 @@ export default function Page() {
           </span>
           {e?.heartbeat_at && <span>last beat {hhmm(e.heartbeat_at)} IST</span>}
           <span>{session.user.email} ({role})</span>
-          <button className="btn ghost" onClick={() => supabase.auth.signOut()}>Sign out</button>
+          <button className="btn ghost" onClick={() => supabase.auth.signOut()}>Switch email</button>
         </div>
       </div>
       {live.error && <div className="err" style={{ marginBottom: 10 }}>Data error: {live.error}</div>}
