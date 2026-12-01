@@ -22,6 +22,12 @@ fyers:
   # (the official sample was removed in Jun 2024), so each URL is tried in order and the probe
   # reports which one answered.
   token_endpoints: [https://api-t1.fyers.in/api/v3/token, https://api.fyers.in/api/v2/token]
+  # Two known shapes of the web-login calls. v1_plain is what jprasham/Access_code_generation ran daily
+  # on GitHub Actions from Apr 2025. A variant is abandoned only if its first call (send OTP) fails —
+  # never after a TOTP or PIN was submitted, so a bad code can't burn Fyers' lockout attempts twice.
+  login_variants:
+    - { name: v1_plain, send_otp: send_login_otp,    verify_pin: verify_pin,    b64: false, otp_as: str }
+    - { name: v2_b64,   send_otp: send_login_otp_v2, verify_pin: verify_pin_v2, b64: true,  otp_as: int }
   access_token_expiry_ist: "06:30"
   refresh_token_valid_days: 15
   refresh_token_renew_after_days: 12   # do a full TOTP login before the refresh token runs out

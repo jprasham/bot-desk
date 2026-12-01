@@ -26,6 +26,8 @@ Scope: NSE/BSE **equities** (intraday and delivery/swing), **futures** (stock an
 * **The Fyers token** is minted daily with no manual step:
   1. Refresh token + PIN (the Fyers-supported route; a refresh token lasts 15 days).
   2. Every ≤12 days, or if step 1 fails, a headless TOTP login mints a new refresh token. This route is unofficial: Fyers removed its sample in Jun 2024.
+     The login first tries the endpoint shape `jprasham/Access_code_generation` ran daily on GitHub Actions from Apr 2025, then the newer v2 shape.
+     It switches shapes only if the first call fails, so a bad TOTP or PIN is never submitted twice.
   3. Tokens are kept in `fyers_tokens`, a table only the service role can read.
 * **Fyers plan limits matter.** The Standard (free) plan allows 100 websocket symbols; Prime allows 5,000.
   The engine subscribes only to instruments that active strategies use, and `config/desk.yaml → fyers.plan` sets the cap.

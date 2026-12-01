@@ -117,12 +117,25 @@ def totp_login(creds: Credentials, trail: list | None = None) -> Tokens:
             raise FyersAuthError(step, r.status_code, _detail(r))
         return r.json()
 
-    j = post("send_login_otp_v2", f"{cfg['login_base']}/send_login_otp_v2",
-             {"fy_id": _b64(creds.fy_id), "app_id": "2"})
-    j = post("verify_otp", f"{cfg['login_base']}/verify_otp",
-             {"request_key": j["request_key"], "otp": int(_fresh_totp(creds.totp_key))})
-    j = post("verify_pin_v2", f"{cfg['login_base']}/verify_pin_v2",
-             {"request_key": j["request_key"], "identity_type": "pin", "identifier": _b64(creds.pin)})
+    # Pick the first login variant whose send-OTP call answers. Nothing secret is spent until it does.
+    variant, j = None, None
+    for v in cfg["login_variants"]:
+        enc = _b64 if v["b64"] else (lambda s: s)
+        try:
+            j = post(f"{v['name']}.send_otp", f"{cfg['login_base']}/{v['send_otp']}",
+                     {"fy_id": enc(creds.fy_id), "app_id": "2"})
+            variant = v
+            break
+        except FyersAuthError:
+            continue
+    if variant is None:
+        raise FyersAuthError("send_otp", None, "no login variant answered")
+    enc = _b64 if variant["b64"] else (lambda s: s)
+    otp = _fresh_totp(creds.totp_key)
+    j = post(f"{variant['name']}.verify_otp", f"{cfg['login_base']}/verify_otp",
+             {"request_key": j["request_key"], "otp": int(otp) if variant["otp_as"] == "int" else otp})
+    j = post(f"{variant['name']}.verify_pin", f"{cfg['login_base']}/{variant['verify_pin']}",
+             {"request_key": j["request_key"], "identity_type": "pin", "identifier": enc(creds.pin)})
     web_token = j["data"]["access_token"]
 
     body = {"fyers_id": creds.fy_id, "app_id": creds.app_id,
