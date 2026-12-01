@@ -35,6 +35,15 @@ fyers:
   symbol_master:
     base_url: https://public.fyers.in/sym_details/
     files: [NSE_CM_sym_master.json, NSE_FO_sym_master.json, BSE_CM_sym_master.json, BSE_FO_sym_master.json]
+  # Spot symbol for each index underlying (F&O underlyings that are not stocks).
+  index_underlyings:
+    NIFTY: NSE:NIFTY50-INDEX
+    BANKNIFTY: NSE:NIFTYBANK-INDEX
+    FINNIFTY: NSE:FINNIFTY-INDEX
+    MIDCPNIFTY: NSE:MIDCPNIFTY-INDEX
+    NIFTYNXT50: NSE:NIFTYNXT50-INDEX
+    SENSEX: BSE:SENSEX-INDEX
+    BANKEX: BSE:BANKEX-INDEX
   index_symbols:              # data-only index tickers used as benchmarks
     nifty: NSE:NIFTY50-INDEX
     banknifty: NSE:NIFTYBANK-INDEX

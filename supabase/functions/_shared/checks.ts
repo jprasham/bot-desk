@@ -1,6 +1,6 @@
 // Deterministic clarity checks (spec: "the parser can be an LLM call; the checks must be deterministic code").
 // Red = cannot be saved. Amber = filled from desk defaults or unverifiable; PM must confirm. Pass = clean.
-import Ajv2020 from "ajv/dist/2020.js";
+import { Ajv2020, type ErrorObject } from "ajv/dist/2020.js";
 import ruleSchema from "./schema/rule.schema.json" with { type: "json" };
 import { type Cond, fnsIn, INDICATORS, numbersIn, refsIn, typecheckCond, type TypeIssue } from "./expr.ts";
 
@@ -54,16 +54,17 @@ export function checkRule(rule: Rule, ruleText: string, cfg: DeskConfig, uni: Un
   const red = (code: string, path: string, message: string) => f.push({ level: "red", code, path, message });
   const amber = (code: string, path: string, message: string) => f.push({ level: "amber", code, path, message });
 
+  // Parser questions first: they explain most structural gaps better than a schema error does.
+  for (const q of rule.questions ?? []) red("unresolved", "/questions", q);
+
   // 0 — structure. Nothing else is meaningful if the shape is wrong.
   if (!validateSchema(rule)) {
-    for (const e of validateSchema.errors ?? []) red("schema", e.instancePath || "/", `${e.instancePath || "rule"} ${e.message}`);
+    for (const e of (validateSchema.errors ?? []) as ErrorObject[]) red("schema", e.instancePath || "/", `${e.instancePath || "rule"} ${e.message}`);
     return finish(f);
   }
   const t = rule.instrument.type, ex = rule.instrument.exchange;
   const typed = numbersInText(ruleText);
   const defaults = new Set(rule.defaults_applied ?? []);
-
-  for (const q of rule.questions ?? []) red("unresolved", "/questions", q);
 
   // 1 — entry is measurable.
   const refs = new Set(["sym", "underlying", ...Object.keys(cfg.fyers.index_symbols)]);
