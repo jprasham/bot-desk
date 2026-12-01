@@ -2,6 +2,6 @@
   "imports": {
     "ajv/": "npm:/ajv@8.17.1/",
     "yaml": "npm:yaml@2.6.1",
-    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.49.1"
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.119.2"
   }
 }

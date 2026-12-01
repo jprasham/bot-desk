@@ -1,0 +1,146 @@
+"use client";
+import { useEffect, useState } from "react";
+import type { Live } from "@/lib/live";
+import { exitSummary, hhmm, inr, instrumentSummary, render, tone } from "@/lib/rule";
+import { desk, supabase } from "@/lib/supabase";
+import { botPnl } from "./DeskTab";
+import { Spark } from "./Spark";
+
+interface Fill { ts: string; symbol: string; side: string; qty: number; price: number; costs: { total: number }; exit_reason: string | null }
+interface Signal { ts: string; symbol: string; kind: string; approved: boolean; reject_check: string | null; reject_reason: string | null }
+interface Stage { from_stage: string | null; to_stage: string; reason: string; changed_at: string }
+interface VersionRow { version: number; check_status: string; effective_from: string; created_at: string; rule_text: string }
+
+const todayStart = () => new Date(`${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}T00:00:00+05:30`).toISOString();
+
+function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolean; close: () => void }) {
+  const s = live.strategies.find((x) => x.id === id)!;
+  const v = live.versions[id];
+  const [fills, setFills] = useState<Fill[]>([]);
+  const [sigs, setSigs] = useState<Signal[]>([]);
+  const [stages, setStages] = useState<Stage[]>([]);
+  const [versions, setVersions] = useState<VersionRow[]>([]);
+  const [stage, setStage] = useState(s.stage);
+  const [reason, setReason] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    const since = todayStart();
+    Promise.all([
+      supabase.from("fills").select("ts,symbol,side,qty,price,costs,exit_reason").eq("strategy_id", id).gte("ts", since).order("ts"),
+      supabase.from("signals").select("ts,symbol,kind,approved,reject_check,reject_reason").eq("strategy_id", id).gte("ts", since).order("ts", { ascending: false }).limit(100),
+      supabase.from("stage_changes").select("from_stage,to_stage,reason,changed_at").eq("strategy_id", id).order("changed_at", { ascending: false }),
+      supabase.from("strategy_versions").select("version,check_status,effective_from,created_at,rule_text").eq("strategy_id", id).order("version", { ascending: false }),
+    ]).then(([f, g, st, vs]) => {
+      setFills((f.data ?? []) as Fill[]); setSigs((g.data ?? []) as Signal[]);
+      setStages((st.data ?? []) as Stage[]); setVersions((vs.data ?? []) as VersionRow[]);
+    });
+  }, [id, live.events.length]);
+
+  const exitsByReason = fills.filter((f) => f.exit_reason).reduce<Record<string, number>>((a, f) => ({ ...a, [f.exit_reason!]: (a[f.exit_reason!] ?? 0) + 1 }), {});
+  const p = botPnl(live, id);
+  const r = v?.rule as Record<string, any> | undefined; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+  const changeStage = async () => {
+    if (!reason.trim() || stage === s.stage) return;
+    const a = await supabase.from("strategies").update({ stage }).eq("id", id);
+    const b = a.error ? a : await supabase.from("stage_changes").insert({ strategy_id: id, from_stage: s.stage, to_stage: stage, reason: reason.trim() });
+    if (b.error) setErr(b.error.message); else { setReason(""); setErr(null); live.reload(); }
+  };
+
+  return (
+    <div className="grid" style={{ gap: 12 }}>
+      <div className="row"><button className="btn ghost" onClick={close}>← all bots</button><h3 style={{ margin: 0 }}>{s.name}</h3>
+        <span className="muted">v{v?.version} · from {v?.effective_from} · {s.stage}</span></div>
+      <div className="grid g2">
+        <div className="card">
+          <h3>Rule</h3>
+          <p style={{ marginTop: 0 }}>“{v?.rule_text}”</p>
+          {r && <dl className="dl">
+            <dt>Instrument</dt><dd>{instrumentSummary(r.instrument)}</dd>
+            <dt>Entry</dt><dd><span className="code">{render(r.entry.condition)}</span></dd>
+            <dt>Exit</dt><dd>{exitSummary(r.exit)}</dd>
+            <dt>Size</dt><dd>{r.size.lots ? `${r.size.lots} lot(s)` : `${r.size.qty} shares`} · max risk ₹{Number(r.size.max_risk_inr).toLocaleString("en-IN")}</dd>
+            <dt>Window · regimes</dt><dd>{r.window.entries.join("–")} · {r.regimes.join(", ")}</dd>
+          </dl>}
+        </div>
+        <div className="card">
+          <h3>Today</h3>
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <span className={`kpi`}><span className={`v ${tone(p.now)}`}>{inr(p.now)}</span></span>
+            <Spark values={p.series} w={260} h={60} />
+          </div>
+          <p className="muted" style={{ fontSize: 12 }}>Exit mix: {Object.entries(exitsByReason).map(([k, n]) => `${k.replace("_", " ")} ${n}`).join(" · ") || "no exits yet"}</p>
+          {isPm && <div className="row" style={{ marginTop: 8 }}>
+            <select value={stage} onChange={(e) => setStage(e.target.value)}>{["draft", "replay", "paper", "live", "retired"].map((x) => <option key={x} disabled={x === "live"}>{x}</option>)}</select>
+            <input type="text" placeholder="reason (required)" value={reason} onChange={(e) => setReason(e.target.value)} />
+            <button className="btn ghost" disabled={stage === s.stage || !reason.trim()} onClick={changeStage}>Move stage</button>
+            {err && <span className="err">{err}</span>}
+          </div>}
+        </div>
+      </div>
+      <div className="card">
+        <h3>Trades today</h3>
+        <table><thead><tr><th>Time</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Price</th><th>Costs</th><th>Exit reason</th></tr></thead>
+          <tbody>{fills.length === 0 ? <tr><td colSpan={7} className="muted">No fills today.</td></tr> : fills.map((f, i) =>
+            <tr key={i}><td>{hhmm(f.ts)}</td><td>{f.symbol}</td><td>{f.side}</td><td>{f.qty}</td><td>{Number(f.price).toFixed(2)}</td>
+              <td>₹{Number(f.costs.total).toFixed(2)}</td><td>{f.exit_reason ?? "entry"}</td></tr>)}</tbody></table>
+      </div>
+      <div className="grid g2">
+        <div className="card">
+          <h3>Signals &amp; risk decisions</h3>
+          <table><tbody>{sigs.length === 0 ? <tr><td className="muted">None today.</td></tr> : sigs.map((g, i) =>
+            <tr key={i}><td>{hhmm(g.ts)}</td><td>{g.kind}</td><td>{g.symbol}</td>
+              <td className={g.approved ? "up" : "down"}>{g.approved ? "approved" : `${g.reject_check}: ${g.reject_reason}`}</td></tr>)}</tbody></table>
+        </div>
+        <div className="card">
+          <h3>Versions &amp; stages</h3>
+          <table><tbody>
+            {versions.map((x) => <tr key={x.version}><td>v{x.version}</td><td><span className={`badge ${x.check_status}`}>{x.check_status}</span></td><td>from {x.effective_from}</td><td className="muted">{x.rule_text.slice(0, 60)}{x.rule_text.length > 60 ? "…" : ""}</td></tr>)}
+            {stages.map((x, i) => <tr key={`s${i}`}><td colSpan={2}>{x.from_stage ?? "—"} → {x.to_stage}</td><td>{x.changed_at.slice(0, 10)}</td><td className="muted">{x.reason}</td></tr>)}
+          </tbody></table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function BotsTab({ live, isPm, focus, setFocus }: { live: Live; isPm: boolean; focus: string | null; setFocus: (id: string | null) => void }) {
+  const [err, setErr] = useState<string | null>(null);
+  if (focus && live.strategies.some((s) => s.id === focus)) return <Drill id={focus} live={live} isPm={isPm} close={() => setFocus(null)} />;
+  const toggle = async (id: string, enabled: boolean) => {
+    const { error } = await supabase.from("strategies").update({ enabled }).eq("id", id);
+    if (error) setErr(error.message); else live.reload();
+  };
+  return (
+    <div className="card">
+      <h3>Bot library</h3>
+      {err && <div className="err">{err}</div>}
+      <table>
+        <thead><tr><th>Bot</th><th>Instrument</th><th>Stage</th><th>Version</th><th>Checks</th><th>Status</th><th>Trades</th><th>P&L today</th><th>On</th></tr></thead>
+        <tbody>
+          {live.strategies.length === 0 && <tr><td colSpan={9} className="muted">No bots yet.</td></tr>}
+          {live.strategies.map((s) => {
+            const v = live.versions[s.id];
+            const st = live.states[s.id];
+            const p = botPnl(live, s.id);
+            return (
+              <tr key={s.id} className="bot" onClick={() => setFocus(s.id)}>
+                <td><b>{s.name}</b></td>
+                <td className="muted" style={{ fontSize: 12 }}>{v ? instrumentSummary(v.rule.instrument as Record<string, unknown>) : "—"}</td>
+                <td>{s.stage}</td><td>v{v?.version} · {v?.effective_from}</td>
+                <td>{v && <span className={`badge ${v.check_status}`}>{v.check_status}</span>}</td>
+                <td>{s.enabled ? st?.status ?? "scanning" : "off"}</td><td>{st?.trades_today ?? 0}</td>
+                <td className={tone(p.now)}>{inr(p.now)}</td>
+                <td onClick={(e) => e.stopPropagation()}>
+                  <input type="checkbox" disabled={!isPm} checked={s.enabled} onChange={(e) => toggle(s.id, e.target.checked)} />
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <p className="muted" style={{ fontSize: 12 }}>Switching a bot off closes its open trade at market and blocks new entries. Feed: {desk.plan} plan, up to {desk.ws_limit} symbols.</p>
+    </div>
+  );
+}

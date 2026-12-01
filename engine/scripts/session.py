@@ -26,7 +26,7 @@ from botdesk.engine import TICK_FIELDS, Engine  # noqa: E402
 from botdesk.feed import FyersFeed  # noqa: E402
 from botdesk.fyers.auth import Credentials, get_access_token  # noqa: E402
 from botdesk.reference import ReferenceLoader  # noqa: E402
-from botdesk.store import SupabaseStore  # noqa: E402
+from botdesk.store import SupabaseStore, auth_headers  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30))
 IN_GHA = os.environ.get("GITHUB_ACTIONS") == "true"
@@ -78,8 +78,7 @@ def upload_ticks(cfg: dict, key: str, day: str, run: str, ticks: list) -> None:
         for t in ticks:
             gz.write((",".join("" if v is None else str(v) for v in t) + "\n").encode())
     url = f"{cfg['supabase']['url']}/storage/v1/object/ticks/{day}/{run}.csv.gz"
-    r = requests.post(url, data=buf.getvalue(), headers={"Authorization": f"Bearer {key}", "apikey": key,
-                                                         "Content-Type": "application/gzip", "x-upsert": "true"}, timeout=120)
+    r = requests.post(url, data=buf.getvalue(), headers={**auth_headers(key), "Content-Type": "application/gzip", "x-upsert": "true"}, timeout=120)
     log(f"ticks upload {len(ticks)} rows: HTTP {r.status_code}")
 
 

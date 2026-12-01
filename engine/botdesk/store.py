@@ -51,12 +51,18 @@ class MemoryStore:
     def upsert_bars(self, rows): self.bars.extend(rows)
 
 
+def auth_headers(key: str) -> dict:
+    """New sb_secret_ keys are not JWTs: apikey header only. Legacy service_role JWTs also go in Authorization."""
+    return {"apikey": key} if key.startswith("sb_") else {"apikey": key, "Authorization": f"Bearer {key}"}
+
+
 class SupabaseStore:
     """Thin PostgREST client. Every call retries briefly; a failure is raised, not swallowed."""
 
     def __init__(self, url: str, service_key: str, timeout: int = 15):
         self.base = url.rstrip("/") + "/rest/v1"
-        self.h = {"apikey": service_key, "Authorization": f"Bearer {service_key}", "Content-Type": "application/json"}
+        self.h = auth_headers(service_key)
+        self.h["Content-Type"] = "application/json"
         self.timeout = timeout
         self.s = requests.Session()
 

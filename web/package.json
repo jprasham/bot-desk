@@ -1,0 +1,25 @@
+{
+  "name": "bot-desk-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prebuild": "node scripts/gen-config.mjs",
+    "predev": "node scripts/gen-config.mjs",
+    "dev": "next dev",
+    "build": "next build",
+    "typecheck": "node scripts/gen-config.mjs && tsc --noEmit"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.119.2",
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.2.0",
+    "typescript": "^5.9.0",
+    "yaml": "^2.6.1"
+  }
+}

@@ -16,17 +16,27 @@ export class HttpError extends Error { constructor(public status: number, msg: s
 
 const env = (k: string) => { const v = Deno.env.get(k); if (!v) throw new HttpError(500, `server missing ${k}`); return v; };
 
+/** New-style keys arrive as SUPABASE_PUBLISHABLE_KEYS / SUPABASE_SECRET_KEYS (JSON map); legacy as SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY. */
+function key(newVar: string, legacyVar: string): string {
+  const raw = Deno.env.get(newVar);
+  if (raw) {
+    try { const m = JSON.parse(raw); const v = typeof m === "string" ? m : (m.default ?? Object.values(m)[0]); if (v) return String(v); }
+    catch { return raw; }
+  }
+  return env(legacyVar);
+}
+
 /** The caller must be signed in and have the PM role. Returns their id and a service-role client. */
 export async function requirePm(req: Request): Promise<{ userId: string; admin: SupabaseClient }> {
   const auth = req.headers.get("Authorization");
   if (!auth) throw new HttpError(401, "sign in first");
-  const asUser = createClient(env("SUPABASE_URL"), env("SUPABASE_ANON_KEY"), { global: { headers: { Authorization: auth } } });
+  const asUser = createClient(env("SUPABASE_URL"), key("SUPABASE_PUBLISHABLE_KEYS", "SUPABASE_ANON_KEY"), { global: { headers: { Authorization: auth } } });
   const { data: u, error } = await asUser.auth.getUser();
   if (error || !u.user) throw new HttpError(401, "session expired — sign in again");
   const { data: pm, error: e2 } = await asUser.rpc("is_pm");
   if (e2) throw new HttpError(500, e2.message);
   if (!pm) throw new HttpError(403, "only the PM can define strategies");
-  const admin = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
+  const admin = createClient(env("SUPABASE_URL"), key("SUPABASE_SECRET_KEYS", "SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
   return { userId: u.user.id, admin };
 }
 

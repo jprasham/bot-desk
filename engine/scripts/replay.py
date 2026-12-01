@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from botdesk import config  # noqa: E402
 from botdesk.engine import Engine  # noqa: E402
 from botdesk.replay import replay_rows  # noqa: E402
-from botdesk.store import MemoryStore, SupabaseStore  # noqa: E402
+from botdesk.store import MemoryStore, SupabaseStore, auth_headers  # noqa: E402
 
 
 def main() -> int:
@@ -36,7 +36,7 @@ def main() -> int:
         raw = Path(args.ticks).read_bytes()
     else:
         r = requests.get(f"{cfg['supabase']['url']}/storage/v1/object/ticks/{args.ticks}",
-                         headers={"Authorization": f"Bearer {key}", "apikey": key}, timeout=120)
+                         headers=auth_headers(key), timeout=120)
         r.raise_for_status()
         raw = r.content
     rows = list(csv.DictReader(io.StringIO(gzip.decompress(raw).decode())))

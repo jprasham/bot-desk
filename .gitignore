@@ -11,3 +11,7 @@ supabase/.branches/
 .next/
 .vercel/
 supabase/functions/_shared/desk.json
+web/lib/desk.json
+web/out/
+web/next-env.d.ts
+web/tsconfig.tsbuildinfo

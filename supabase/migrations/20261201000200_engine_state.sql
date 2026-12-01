@@ -19,3 +19,6 @@ alter publication supabase_realtime add table public.pnl_points;
 
 -- Every tick the engine trades on is kept as a daily gzip CSV (spec: replay is only as good as our history).
 insert into storage.buckets (id, name, public) values ('ticks', 'ticks', false) on conflict (id) do nothing;
+
+-- The dashboard also listens for strategy / version changes.
+alter publication supabase_realtime add table public.strategies, public.strategy_versions;

@@ -32,3 +32,19 @@ jobs:
           cache-dependency-path: engine/requirements.txt
       - run: pip install -r engine/requirements.txt pytest
       - run: python -m pytest -q engine/tests
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
