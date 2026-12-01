@@ -4,7 +4,7 @@ name: supabase-deploy
 on:
   push:
     branches: [main]
-    paths: ["supabase/migrations/**"]
+    paths: ["supabase/migrations/**", ".github/workflows/supabase-deploy.yml"]
   workflow_dispatch:
 
 permissions:
@@ -25,4 +25,4 @@ jobs:
         with:
           version: 3.4.0
       - name: Push migrations
-        run: supabase db push --remote="${{ secrets.SUPABASE_PROJECT_REF }}" --password "${{ secrets.SUPABASE_DB_PASSWORD }}"
+        run: supabase db push --remote="${{ secrets.SUPABASE_PROJECT_REF }}" --password "${{ secrets.SUPABASE_DB_PASSWORD }}" --yes
