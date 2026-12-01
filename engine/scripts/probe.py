@@ -250,6 +250,9 @@ def websocket(creds, token, symbols, seconds):
 
 def write_outputs(path: Path):
     path.write_text(json.dumps(report, indent=2, default=str))
+    # Also into the log: artifacts may not be reachable from every tool. The report holds no secrets
+    # (tokens are never added to it), only step results, field names, IP and LTPs.
+    print("::group::probe_report.json\n" + json.dumps(report, default=str) + "\n::endgroup::", flush=True)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     lines = ["## Fyers probe", "", f"Started {report['started_ist']} IST", "", "| Step | Result | Detail |", "|---|---|---|"]
     for s in report["steps"]:
@@ -276,7 +279,7 @@ def main():
         if not auth:
             return
         toks = auth["tokens"]
-        if toks.method == "totp":
+        if toks.method == "totp" and config.load()["fyers"].get("refresh_token_api_enabled"):
             refresh_round_trip(creds, toks.refresh_token)
         fy = fyers_model(creds, toks.access_token)
         profile(fy)

@@ -29,8 +29,9 @@ fyers:
     - { name: v1_plain, send_otp: send_login_otp,    verify_pin: verify_pin,    b64: false, otp_as: str }
     - { name: v2_b64,   send_otp: send_login_otp_v2, verify_pin: verify_pin_v2, b64: true,  otp_as: int }
   access_token_expiry_ist: "06:30"
-  refresh_token_valid_days: 15
-  refresh_token_renew_after_days: 12   # do a full TOTP login before the refresh token runs out
+  # Probe 2026-12-01: /validate-refresh-token -> code -16 "Refresh token API is currently disabled to comply
+  # with SEBI regulations". So every session starts with a full TOTP login. Flip to true if Fyers re-enables it.
+  refresh_token_api_enabled: false
   symbol_master:
     base_url: https://public.fyers.in/sym_details/
     files: [NSE_CM_sym_master.json, NSE_FO_sym_master.json, BSE_CM_sym_master.json, BSE_FO_sym_master.json]

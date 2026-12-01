@@ -24,8 +24,10 @@ Scope: NSE/BSE **equities** (intraday and delivery/swing), **futures** (stock an
   The dashboard holds only Supabase's public anon key, and row-level security gates every table.
 * **Strategies, P&L and logs live in Supabase, not in this repo**, so the repo can be public. Public repos get free Actions minutes.
 * **The Fyers token** is minted daily with no manual step:
-  1. Refresh token + PIN (the Fyers-supported route; a refresh token lasts 15 days).
-  2. Every ≤12 days, or if step 1 fails, a headless TOTP login mints a new refresh token. This route is unofficial: Fyers removed its sample in Jun 2024.
+  1. Every session starts with a headless TOTP login. This route is unofficial: Fyers removed its sample in Jun 2024.
+     The probe confirmed on 2026-12-01 that it works from a GitHub runner.
+  2. The refresh-token route is off. Fyers answered `-16 Refresh token API is currently disabled to comply with SEBI regulations`.
+     `fyers.refresh_token_api_enabled` turns it back on if Fyers re-enables it.
      The login first tries the endpoint shape `jprasham/Access_code_generation` ran daily on GitHub Actions from Apr 2025, then the newer v2 shape.
      It switches shapes only if the first call fails, so a bad TOTP or PIN is never submitted twice.
   3. Tokens are kept in `fyers_tokens`, a table only the service role can read.

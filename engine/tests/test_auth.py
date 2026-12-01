@@ -92,3 +92,12 @@ def test_token_endpoint_fallback(monkeypatch, creds):
     fake.post = post
     t = run(monkeypatch, fake, creds)
     assert t.access_token == "AT" and "https://api.fyers.in/api/v2/token" in seen
+
+
+def test_refresh_route_skipped_while_fyers_has_it_disabled(monkeypatch, creds):
+    fake = FakeFyers()
+    monkeypatch.setattr(auth.requests, "Session", lambda: fake)
+    called = []
+    monkeypatch.setattr(auth, "refresh_access_token", lambda *a, **k: called.append(1) or "X")
+    t = auth.get_access_token(creds, refresh_token="RT_OLD")
+    assert t.method == "totp" and not called

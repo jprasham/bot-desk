@@ -1,8 +1,8 @@
 """Fyers authentication without a browser.
 
-Two paths, tried in this order by `get_access_token`:
-  1. Refresh token + PIN  -> /validate-refresh-token   (Fyers-supported; refresh token lasts 15 days)
-  2. Full TOTP login      -> web-login endpoints        (unofficial; used to mint a new refresh token)
+`get_access_token` does a full TOTP login (web-login endpoints, unofficial but proven on GitHub
+runners). The refresh-token route is tried first only if config fyers.refresh_token_api_enabled is
+true — Fyers disabled that API for SEBI compliance (probe, 2026-12-01).
 
 Nothing here prints or logs a secret. Errors carry the step name, HTTP status and Fyers'
 own code/message only.
@@ -161,9 +161,9 @@ def totp_login(creds: Credentials, trail: list | None = None) -> Tokens:
 
 
 def get_access_token(creds: Credentials, refresh_token: str | None) -> Tokens:
-    """Refresh path first; fall back to full TOTP login (which also mints a new refresh token)."""
+    """Full TOTP login; the refresh route first only when config enables it."""
     trail: list[dict] = []
-    if refresh_token:
+    if refresh_token and config.load()["fyers"].get("refresh_token_api_enabled"):
         try:
             return Tokens(refresh_access_token(creds, refresh_token, trail), refresh_token, "refresh", trail)
         except FyersAuthError:
