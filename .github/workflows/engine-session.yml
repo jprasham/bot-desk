@@ -5,9 +5,17 @@ name: engine-session
 # One concurrency group: the pm run queues until the am run has stopped, so there is never a second login
 # while the first run is still trading.
 on:
+  # GitHub's schedules are best-effort (they can be late or skipped), so each run has backups.
+  # session.py claims the run in Supabase: the first trigger trades, later ones exit, or take over
+  # if the first one stopped heartbeating.
   schedule:
-    - cron: "53 2 * * 1-5"    # 08:23 IST -> am run (starts 08:40, stops 12:20)
-    - cron: "37 6 * * 1-5"    # 12:07 IST -> pm run (starts 12:15 or when am stops, stops 15:45)
+    - cron: "53 2 * * 1-5"    # 08:23 IST  am
+    - cron: "17 3 * * 1-5"    # 08:47 IST  am backup
+    - cron: "41 3 * * 1-5"    # 09:11 IST  am backup
+    - cron: "13 4 * * 1-5"    # 09:43 IST  am backup
+    - cron: "37 6 * * 1-5"    # 12:07 IST  pm (queues behind am; starts when am stops at 12:20)
+    - cron: "59 6 * * 1-5"    # 12:29 IST  pm backup
+    - cron: "23 7 * * 1-5"    # 12:53 IST  pm backup
   workflow_dispatch:
     inputs:
       run:
@@ -46,8 +54,10 @@ jobs:
           INPUT_RUN: ${{ inputs.run }}
         run: |
           if [ "$EVENT" = "workflow_dispatch" ]; then echo "run=$INPUT_RUN" >> "$GITHUB_OUTPUT";
-          elif [ "$SCHEDULE" = "53 2 * * 1-5" ]; then echo "run=am" >> "$GITHUB_OUTPUT";
-          else echo "run=pm" >> "$GITHUB_OUTPUT"; fi
+          else
+            hour=$(echo "$SCHEDULE" | awk '{print $2}')
+            if [ "$hour" -lt 6 ]; then echo "run=am" >> "$GITHUB_OUTPUT"; else echo "run=pm" >> "$GITHUB_OUTPUT"; fi
+          fi
       - name: Session
         env:
           FYERS_CLIENT_ID: ${{ secrets.FYERS_CLIENT_ID }}

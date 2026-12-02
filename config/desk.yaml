@@ -199,6 +199,7 @@ feed_fields:
   ts: [exch_feed_time, last_traded_time]
 
 engine:
+  run_stale_seconds: 600      # a run with no heartbeat this long is taken over by the next trigger
   history_days_1m: 5
   history_days_1d: 400
   control_poll_seconds: 1

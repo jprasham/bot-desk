@@ -107,9 +107,30 @@ def main() -> int:
 
     run_cfg = next(r for r in cfg["session"]["runs"] if r["name"] == args.run)
     start, stop = at(day, run_cfg["start_ist"]), at(day, run_cfg["stop_ist"])
+    if time.time() >= stop:
+        log(f"{args.run} run window already over ({run_cfg['stop_ist']} IST) — nothing to do")
+        return 0
     if not args.no_wait and time.time() < start:
         log(f"waiting until {run_cfg['start_ist']} IST")
         time.sleep(start - time.time())
+
+    # Backup triggers fire for every run; only one may trade. A stale holder (no heartbeat) is taken over.
+    owned = store._req("POST", "rpc/claim_engine_run", body={
+        "p_day": day, "p_run": args.run, "p_github_run": os.environ.get("GITHUB_RUN_ID", "local"),
+        "p_stale_seconds": cfg["engine"]["run_stale_seconds"]})
+    if not owned:
+        log(f"{args.run} run for {day} is already running or finished — this trigger exits")
+        return 0
+    run_key = {"session_day": f"eq.{day}", "run_name": f"eq.{args.run}"}
+
+    def beat(finished: bool = False):
+        body = {"heartbeat_at": datetime.now(timezone.utc).isoformat()}
+        if finished:
+            body["finished_at"] = body["heartbeat_at"]
+        try:
+            store._req("PATCH", "engine_runs", params=run_key, body=body, prefer="return=minimal")
+        except Exception as e:
+            log(f"(run heartbeat not stored: {e})")
 
     creds = Credentials(os.environ["FYERS_CLIENT_ID"], os.environ["FYERS_SECRET_KEY"], os.environ["FYERS_ID"],
                         os.environ["FYERS_PIN"], os.environ.get("FYERS_TOTP_KEY"), os.environ.get("FYERS_REDIRECT_URI") or None)
@@ -127,8 +148,10 @@ def main() -> int:
     from fyers_apiv3 import fyersModel
     fy = fyersModel.FyersModel(client_id=creds.client_id, token=toks.access_token, is_async=False, log_path=tempfile.mkdtemp())
 
+    beat()
     if args.run == "am":
         ReferenceLoader(cfg, store, fy, day, log).run()
+        beat()
 
     feed = FyersFeed(creds.client_id, toks.access_token, cfg["feed_fields"], log)
 
@@ -139,12 +162,17 @@ def main() -> int:
     eng = Engine(cfg, store, day, args.run, quote_fn=quote, subscribe_fn=feed.subscribe)
     eng.start(int(time.time()))
     warm_history(fy, eng, cfg, day)
+    beat()
     feed.start()
 
     no_tick_deadline = at(day, cfg["session"]["market_open"]) + 10 * 60
     log(f"live until {run_cfg['stop_ist']} IST — {len(eng.subscribed)} symbols")
+    last_beat = 0.0
     try:
         while time.time() < stop:
+            if time.time() - last_beat >= 30:
+                beat()
+                last_beat = time.time()
             drained = 0
             while drained < 5000:
                 try:
@@ -163,6 +191,7 @@ def main() -> int:
         feed.close()
         eng.shutdown()
         upload_ticks(cfg, key, day, args.run, eng.tick_log)
+        beat(finished=True)
     return 0
 
 
