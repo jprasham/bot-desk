@@ -48,11 +48,14 @@ jobs:
       - name: Function secrets
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ENGINE_DISPATCH_TOKEN: ${{ secrets.ENGINE_DISPATCH_TOKEN }}
         run: |
           if [ -z "$ANTHROPIC_API_KEY" ]; then echo "::error::GitHub secret ANTHROPIC_API_KEY is not set"; exit 1; fi
+          if [ -z "$ENGINE_DISPATCH_TOKEN" ]; then echo "::warning::GitHub secret ENGINE_DISPATCH_TOKEN is not set — engine runs depend on GitHub's schedule only"; fi
           umask 077
           printf 'ANTHROPIC_API_KEY=%s\n' "$ANTHROPIC_API_KEY" > "$RUNNER_TEMP/fn.env"
+          if [ -n "$ENGINE_DISPATCH_TOKEN" ]; then printf 'GITHUB_DISPATCH_TOKEN=%s\n' "$ENGINE_DISPATCH_TOKEN" >> "$RUNNER_TEMP/fn.env"; fi
           supabase secrets set --remote="${{ secrets.SUPABASE_PROJECT_REF }}" --env-file "$RUNNER_TEMP/fn.env" --yes
           rm -f "$RUNNER_TEMP/fn.env"
       - name: Deploy functions
-        run: supabase functions deploy enter parse-strategy save-strategy --remote="${{ secrets.SUPABASE_PROJECT_REF }}" --use-api --no-verify-jwt --import-map supabase/functions/deno.json --yes
+        run: supabase functions deploy enter parse-strategy save-strategy dispatch-engine --remote="${{ secrets.SUPABASE_PROJECT_REF }}" --use-api --no-verify-jwt --import-map supabase/functions/deno.json --yes

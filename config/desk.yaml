@@ -120,6 +120,11 @@ access:
   # Who gets in automatically is the access_domains table (migration 20261201000300). This is only the hint shown on sign-in.
   signup_hint: Enter your @deloreanpartners.com email to continue. It is recorded on every strategy and control change you make.
 
+github:
+  repo: jprasham/bot-desk
+  engine_workflow: engine-session.yml
+  ref: main
+
 supabase:
   url: https://cgrtawaonjsmckrouugo.supabase.co   # public; the service key is GitHub secret SUPABASE_SERVICE_ROLE_KEY
 
