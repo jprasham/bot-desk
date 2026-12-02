@@ -161,7 +161,20 @@ export function checkRule(rule: Rule, ruleText: string, cfg: DeskConfig, uni: Un
   if (!rule.size.capital_inr) red("no_capital", "/size/capital_inr", "set the capital for this strategy");
 
   // 6 — anything filled from desk defaults is amber.
-  for (const d of defaults) amber("default_applied", `/${d.replaceAll(".", "/")}`, `${d} was not in your text — desk default used`);
+  const LABEL: Record<string, string> = {
+    "window.entries": "entry window", "exit.square_off": "square-off time", "size.max_risk_inr": "max risk per trade",
+    "size.lots": "size (lots)", "regimes": "regimes", "side": "side", "entry.evaluate": "when to check the entry",
+    "entry.timeframe": "bar timeframe", "instrument.product": "product", "instrument.future_expiry": "contract month",
+  };
+  const limitDefaults = [...defaults].filter((d) => d.startsWith("limits."));
+  for (const d of defaults) {
+    if (d.startsWith("limits.")) continue;
+    amber("default_applied", `/${d.replaceAll(".", "/")}`, `${LABEL[d] ?? d} not in your text — desk default used`);
+  }
+  if (limitDefaults.length) {
+    const vals = limitDefaults.map((d) => `${d.slice(7).replaceAll("_", " ")} ${rule.limits[d.slice(7)]}`).join(", ");
+    amber("default_applied", "/limits", `${limitDefaults.length} risk limit(s) from desk defaults: ${vals}`);
+  }
 
   return finish(f);
 }
