@@ -28,7 +28,7 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: engine/requirements.txt
-      - run: pip install -r engine/requirements.txt
+      - run: pip install -r engine/requirements.txt openpyxl
       - name: Download
         env:
           FYERS_CLIENT_ID: ${{ secrets.FYERS_CLIENT_ID }}
@@ -40,11 +40,11 @@ jobs:
           SYMBOLS: ${{ inputs.symbols }}
           RESOLUTION: ${{ inputs.resolution }}
           YEARS: ${{ inputs.years }}
-        run: python engine/scripts/history.py --symbols $SYMBOLS --resolution "$RESOLUTION" --years "$YEARS" --out history
-      - name: Upload
+        run: python engine/scripts/history.py --symbols $SYMBOLS --resolution "$RESOLUTION" --years "$YEARS" --out history --xlsx "history/fyers_${RESOLUTION}min_$(date +%Y%m%d).xlsx"
+      - name: Upload workbook
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: fyers-history
-          path: history/
+          path: history/*.xlsx
+          archive: false
           retention-days: 1
