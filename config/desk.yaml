@@ -15,6 +15,7 @@ fyers:
   limits:                     # from Fyers "Plans & Rate Limits" page
     standard: { ws_symbols: 100,  quotes_per_request: 50,   data_per_sec: 5,  data_per_min: 50,  data_per_day: 5000 }
     prime:    { ws_symbols: 5000, quotes_per_request: 1000, data_per_sec: 10, data_per_min: 500, data_per_day: 500000 }
+  history_max_days_intraday: 100   # Fyers: minute resolutions allow up to 100 days per history call
   api_base: https://api-t1.fyers.in/api/v3
   data_base: https://api-t1.fyers.in/data
   login_base: https://api-t2.fyers.in/vagator/v2
@@ -50,6 +51,7 @@ fyers:
     banknifty: NSE:NIFTYBANK-INDEX
     finnifty: NSE:FINNIFTY-INDEX
     sensex: BSE:SENSEX-INDEX
+    bankex: BSE:BANKEX-INDEX
     india_vix: NSE:INDIAVIX-INDEX
 
 session:
