@@ -766,6 +766,7 @@ class Engine:
                     self._save_position(g, sym)
         self._pnl_points()
         self.event("system", f"{self.run} run stopped — {len(self.groups)} open trade(s) carried over")
+        self.store.update_engine_status({"message": f"{self.run} run stopped"})
 
 
 def _refs(rule: dict) -> set[str]:
