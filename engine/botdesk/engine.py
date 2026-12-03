@@ -20,6 +20,11 @@ from botdesk.risk import BotState, DeskView, EntryRequest, check_entry
 
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 # Fields kept in the daily tick file — enough for a replay to see exactly what the live run saw.
+def _whole(x):
+    """Feed volume/OI arrive as floats; the bars table stores whole numbers."""
+    return None if x is None else int(round(float(x)))
+
+
 TICK_FIELDS = ("volume_today", "oi", "vwap", "day_open", "day_high", "day_low", "prev_close", "lower_circuit", "upper_circuit")
 _group_ids = itertools.count(1)
 
@@ -332,7 +337,7 @@ class Engine:
 
     # ================================================================== bars -> entries / exit conditions
     def _on_bars_closed(self, now: int) -> None:
-        rows = [{"symbol": s, "ts": iso(b.t), "o": b.o, "h": b.h, "l": b.l, "c": b.c, "v": b.v, "oi": b.oi}
+        rows = [{"symbol": s, "ts": iso(b.t), "o": b.o, "h": b.h, "l": b.l, "c": b.c, "v": _whole(b.v), "oi": _whole(b.oi)}
                 for s, b in self.closed_bars]
         self.closed_bars = []
         self.store.upsert_bars(rows)
@@ -471,7 +476,7 @@ class Engine:
                 buy = c.action == "buy"
             else:
                 buy = req.side == "long"
-            qty = req.lots * c.lot_size * c.ratio if c.type != "equity" else req.lots
+            qty = int(round(req.lots * c.lot_size * c.ratio)) if c.type != "equity" else int(req.lots)
             g.legs[c.symbol] = {"qty": 0, "avg": 0.0, "segment": self._segment(bot, c), "exchange": c.exchange,
                                 "lot_size": c.lot_size, "open": False, "target_qty": qty if buy else -qty}
             self.broker.submit(Order(c.symbol, "buy" if buy else "sell", qty, self._segment(bot, c), c.exchange, c.underlying,

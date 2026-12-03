@@ -15,6 +15,7 @@ import os
 import sys
 import tempfile
 import time
+import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -168,6 +169,20 @@ def main() -> int:
     no_tick_deadline = at(day, cfg["session"]["market_open"]) + 10 * 60
     log(f"live until {run_cfg['stop_ist']} IST — {len(eng.subscribed)} symbols")
     last_beat = 0.0
+    last_err: dict[str, float] = {}
+
+    def guarded(fn, *a):
+        """One bad tick or a failed DB write must not end the session: log it (once per 5 min per error) and carry on."""
+        try:
+            fn(*a)
+        except Exception as e:
+            k = f"{type(e).__name__}: {e}"[:300]
+            if time.time() - last_err.get(k, 0) > 300:
+                last_err[k] = time.time()
+                log(f"ERROR (session continues) {k}\n{traceback.format_exc()}")
+                event(store, "engine", f"error, session continues: {k}", "error")
+
+    clean = False
     try:
         while time.time() < stop:
             if time.time() - last_beat >= 30:
@@ -179,19 +194,21 @@ def main() -> int:
                     sym, ts, f = feed.q.get(timeout=0.2 if drained == 0 else 0)
                 except Exception:
                     break
-                eng.on_tick(sym, ts, f)
+                guarded(eng.on_tick, sym, ts, f)
                 drained += 1
-            eng.on_timer(int(time.time()))
+            guarded(eng.on_timer, int(time.time()))
             if not eng.last_tick_any and time.time() > no_tick_deadline and eng.subscribed:
                 msg = "no ticks 10 minutes after the open — market holiday or feed problem; run stopped"
                 log(msg)
                 event(store, "feed", msg, "error")
                 break
+        clean = True
     finally:
         feed.close()
-        eng.shutdown()
+        guarded(eng.shutdown)
         upload_ticks(cfg, key, day, args.run, eng.tick_log)
-        beat(finished=True)
+        # Only a clean exit closes the run; after a crash the heartbeat goes stale and a backup trigger takes over.
+        beat(finished=clean)
     return 0
 
 

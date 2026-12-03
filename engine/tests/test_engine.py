@@ -261,3 +261,9 @@ def test_option_bad_tick_threshold_is_wider():
     e.on_timer(T(9, 19))
     e.on_tick(sym, T(9, 19, 5), {"ltp": 107.0})               # +7%: fine for an option (10%), would be bad for a future
     assert e.ltp(sym) == 107.0
+
+
+def test_bar_volume_written_as_whole_numbers():
+    from botdesk.engine import _whole
+    assert _whole(10278.0) == 10278 and isinstance(_whole(10278.0), int)
+    assert _whole(None) is None and _whole("5.0") == 5
