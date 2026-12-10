@@ -78,7 +78,9 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
   const used = deskPnl.now != null && deskPnl.now < 0 ? Math.round((-deskPnl.now / cap) * 100) : 0;
   const statuses = Object.fromEntries(bots.map((s) => [s.id, botStatus(live, s)]));
   const offToday = bots.filter((s) => statuses[s.id].offToday);
-  const tape = live.events.filter((e) => e.kind === "exit" || (e.kind === "entry" && !e.message.endsWith(" filled"))).slice(0, 12);
+  const shown = new Set(bots.map((b) => b.id));                          // archived bots' history stays off the desk
+  const tape = live.events.filter((e) => (!e.strategy_id || shown.has(e.strategy_id)) &&
+    (e.kind === "exit" || (e.kind === "entry" && !e.message.endsWith(" filled")))).slice(0, 12);
   const suspended = c ? !c.trade_today : false;
 
   const pill = (label: string, active: boolean, patch: Record<string, unknown>, reason: string, danger = false) =>
@@ -154,7 +156,7 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
             {tape.map((e) => (
               <div key={e.id}>
                 <span className="t">{hhmm(e.ts)}</span>
-                <span className="m">{e.message.replace(" signal — ", " entry · ")}</span>
+                <span className="m">{e.message.replace(/ (entry|long|short) signal — /, (_m, w: string) => (w === "entry" ? " entry · " : ` ${w} entry · `)).replace("_", " ")}</span>
                 {e.pnl_inr != null && <span className={tone(e.pnl_inr)}>{inr(e.pnl_inr)}</span>}
               </div>
             ))}
