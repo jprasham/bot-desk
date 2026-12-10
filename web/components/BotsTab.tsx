@@ -60,7 +60,7 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
       <div className="grid g2">
         <div className="card">
           <h3>Rule</h3>
-          <p style={{ marginTop: 0 }}>“{v?.rule_text}”</p>
+          <p style={{ marginTop: 0, whiteSpace: "pre-wrap", maxHeight: 320, overflowY: "auto" }}>{v?.rule_text}</p>
           {r && <dl className="dl">
             <dt>Instrument</dt><dd>{instrumentSummary(r.instrument)}</dd>
             {entryLines(r.entry, r.side).map(([k, x]) => <Fragment key={k}><dt>{k}</dt><dd><span className="code">{x}</span></dd></Fragment>)}

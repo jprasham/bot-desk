@@ -164,5 +164,7 @@ export function render(c: Cond | Value | Arg): string {
     const s = render(a); return "args" in a ? `(${s})` : s; }).join(` ${o.op} `);
   if (o.op === "not") return `not (${render(o.arg as Cond)})`;
   const op = (o.op as string).replace("crosses_above", "crosses above").replace("crosses_below", "crosses below");
-  return `${render(o.left as Value)} ${op} ${render(o.right as Value)}`;
+  const arith = (x: unknown) => typeof x === "object" && x !== null && ["+", "-", "*", "/"].includes(String((x as Record<string, unknown>).op));
+  const side = (v: Value) => (arith(v) && arith(o) ? `(${render(v)})` : render(v));
+  return `${side(o.left as Value)} ${op} ${side(o.right as Value)}`;
 }

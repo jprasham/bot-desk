@@ -15,7 +15,11 @@ export function render(c: unknown): string {
   if (o.op === "and" || o.op === "or") return (o.args as Any[]).map((a) => ("args" in a ? `(${render(a)})` : render(a))).join(` ${o.op} `);
   if (o.op === "not") return `not (${render(o.arg)})`;
   const op = String(o.op).replace("crosses_above", "crosses above").replace("crosses_below", "crosses below");
-  return `${render(o.left)} ${op} ${render(o.right)}`;
+  const side = (v: unknown) => {                       // bracket nested arithmetic so the order of work is visible
+    const x = v as Any;
+    return x && typeof x === "object" && ["+", "-", "*", "/"].includes(String(x.op)) && ["+", "-", "*", "/"].includes(String(o.op)) ? `(${render(x)})` : render(x);
+  };
+  return `${side(o.left)} ${op} ${side(o.right)}`;
 }
 
 export function exitSummary(x: Any): string {
