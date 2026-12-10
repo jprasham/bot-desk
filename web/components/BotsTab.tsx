@@ -1,6 +1,6 @@
 "use client";
 import { Fragment, useEffect, useState } from "react";
-import type { Live } from "@/lib/live";
+import { activeBots, type Live, ownerOf } from "@/lib/live";
 import { entryLines, exitSummary, hhmm, inr, instrumentSummary, sizeSummary, tone } from "@/lib/rule";
 import { desk, supabase } from "@/lib/supabase";
 import { botPnl } from "./DeskTab";
@@ -11,7 +11,7 @@ interface Signal { ts: string; symbol: string; kind: string; approved: boolean; 
 interface Trade { session_day: string; symbol: string; side: string; qty: number; entry_ts: string; entry_price: number; stop_price: number | null;
   exit_ts: string | null; exit_price: number | null; exit_reason: string | null; costs: number; net_pnl: number; record: Record<string, number> | null }
 interface Stage { from_stage: string | null; to_stage: string; reason: string; changed_at: string; changed_by_email: string | null }
-interface VersionRow { version: number; check_status: string; effective_from: string; created_at: string; rule_text: string; created_by_email: string | null }
+interface VersionRow { version: number; check_status: string; effective_from: string; created_at: string; rule_text: string; created_by_email: string | null; owner_name: string | null }
 
 const todayStart = () => new Date(`${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}T00:00:00+05:30`).toISOString();
 
@@ -33,7 +33,7 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
       supabase.from("fills").select("ts,symbol,side,qty,price,costs,exit_reason").eq("strategy_id", id).gte("ts", since).order("ts"),
       supabase.from("signals").select("ts,symbol,kind,approved,reject_check,reject_reason").eq("strategy_id", id).gte("ts", since).order("ts", { ascending: false }).limit(100),
       supabase.from("stage_changes").select("from_stage,to_stage,reason,changed_at,changed_by_email").eq("strategy_id", id).order("changed_at", { ascending: false }),
-      supabase.from("strategy_versions").select("version,check_status,effective_from,created_at,rule_text,created_by_email").eq("strategy_id", id).order("version", { ascending: false }),
+      supabase.from("strategy_versions").select("version,check_status,effective_from,created_at,rule_text,created_by_email,owner_name").eq("strategy_id", id).order("version", { ascending: false }),
       supabase.from("trades").select("*").eq("strategy_id", id).order("entry_ts", { ascending: false }).limit(500),
     ]).then(([f, g, st, vs, tr]) => {
       setTrades((tr.data ?? []) as Trade[]);
@@ -56,7 +56,7 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
   return (
     <div className="grid" style={{ gap: 12 }}>
       <div className="row"><button className="btn ghost" onClick={close}>← all bots</button><h3 style={{ margin: 0 }}>{s.name}</h3>
-        <span className="muted">v{v?.version} · from {v?.effective_from} · {s.stage} · created by {s.created_by_email ?? "—"}</span></div>
+        <span className="muted">v{v?.version} · from {v?.effective_from} · {s.stage} · owner {ownerOf(s)}</span></div>
       <div className="grid g2">
         <div className="card">
           <h3>Rule</h3>
@@ -113,7 +113,7 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
         <div className="card">
           <h3>Versions &amp; stages</h3>
           <table><tbody>
-            {versions.map((x) => <tr key={x.version}><td>v{x.version}</td><td><span className={`badge ${x.check_status}`}>{x.check_status}</span></td><td>from {x.effective_from}<div className="muted" style={{ fontSize: 12 }}>{x.created_by_email ?? ""}</div></td><td className="muted">{x.rule_text.slice(0, 60)}{x.rule_text.length > 60 ? "…" : ""}</td></tr>)}
+            {versions.map((x) => <tr key={x.version}><td>v{x.version}</td><td><span className={`badge ${x.check_status}`}>{x.check_status}</span></td><td>from {x.effective_from}<div className="muted" style={{ fontSize: 12 }}>{x.owner_name ?? x.created_by_email ?? ""}</div></td><td className="muted">{x.rule_text.slice(0, 60)}{x.rule_text.length > 60 ? "…" : ""}</td></tr>)}
             {stages.map((x, i) => <tr key={`s${i}`}><td colSpan={2}>{x.from_stage ?? "—"} → {x.to_stage}</td><td>{x.changed_at.slice(0, 10)}</td><td className="muted">{x.reason}{x.changed_by_email ? ` — ${x.changed_by_email}` : ""}</td></tr>)}
           </tbody></table>
         </div>
@@ -148,17 +148,17 @@ export function BotsTab({ live, isPm, focus, setFocus }: { live: Live; isPm: boo
       <h3>Bot library</h3>
       {err && <div className="err">{err}</div>}
       <table>
-        <thead><tr><th>Bot</th><th>Created by</th><th>Instrument</th><th>Capital</th><th>Stage</th><th>Version</th><th>Checks</th><th>Status</th><th>Trades</th><th>P&L today</th><th>On</th></tr></thead>
+        <thead><tr><th>Bot</th><th>Owner</th><th>Instrument</th><th>Capital</th><th>Stage</th><th>Version</th><th>Checks</th><th>Status</th><th>Trades</th><th>P&L today</th><th>On</th></tr></thead>
         <tbody>
-          {live.strategies.length === 0 && <tr><td colSpan={11} className="muted">No bots yet.</td></tr>}
-          {live.strategies.map((s) => {
+          {activeBots(live).length === 0 && <tr><td colSpan={11} className="muted">No bots yet.</td></tr>}
+          {activeBots(live).map((s) => {
             const v = live.versions[s.id];
             const st = live.states[s.id];
             const p = botPnl(live, s.id);
             return (
               <tr key={s.id} className="bot" onClick={() => setFocus(s.id)}>
                 <td><b>{s.name}</b></td>
-                <td className="muted" style={{ fontSize: 12 }}>{s.created_by_email ?? "—"}</td>
+                <td className="muted" style={{ fontSize: 12 }}>{ownerOf(s)}</td>
                 <td className="muted" style={{ fontSize: 12 }}>{v ? instrumentSummary(v.rule.instrument as Record<string, unknown>) : "—"}</td>
                 <td>{v && (v.rule.size as { capital_inr?: number })?.capital_inr ? `₹${Number((v.rule.size as { capital_inr: number }).capital_inr).toLocaleString("en-IN")}` : "—"}</td>
                 <td>{s.stage}</td><td>v{v?.version} · {v?.effective_from}</td>

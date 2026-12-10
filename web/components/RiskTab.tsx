@@ -32,7 +32,7 @@ export function RiskTab({ live }: { live: Live }) {
     ["Desk weekly drawdown", "Max 1 lot everywhere", "PM review", dl.weekly_drawdown_inr ? `₹${Number(dl.weekly_drawdown_inr).toLocaleString("en-IN")}` : "not set"],
     ["Desk monthly drawdown", "Back to replay, review every bot", "Written post-mortem", dl.monthly_drawdown_inr ? `₹${Number(dl.monthly_drawdown_inr).toLocaleString("en-IN")}` : "not set"],
   ];
-  const riskEvents = live.events.filter((e) => ["risk", "reject", "feed", "token", "control"].includes(e.kind)).slice(0, 25);
+  const riskEvents = live.events.filter((e) => ["risk", "reject", "feed", "token", "control", "system", "scan", "warn", "engine"].includes(e.kind)).slice(0, 40);
 
   return (
     <div className="grid" style={{ gap: 12 }}>
@@ -43,7 +43,7 @@ export function RiskTab({ live }: { live: Live }) {
           <table>
             <thead><tr><th>Bot</th><th>Loss today vs limit</th><th>Trades vs max</th><th>Losses in a row</th><th>Status</th></tr></thead>
             <tbody>
-              {live.strategies.filter((s) => s.stage === "paper").map((s) => {
+              {live.strategies.filter((s) => s.stage === "paper" || s.stage === "live").map((s) => {
                 const lim = (live.versions[s.id]?.rule.limits ?? {}) as Record<string, number | undefined>;
                 const st = live.states[s.id];
                 return (

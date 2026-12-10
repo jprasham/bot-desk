@@ -1,7 +1,7 @@
 # Paper bot from the PM's rules (Dec 2026). The engine runs `rule`; `rule_text` is the PM's own words.
 # Changing this file and pushing to main saves a new version (seed-strategies workflow).
 slug: reversal
-author: prasham.jain@deloreanpartners.com
+owner: Prasham Jain
 rule_text: |
   COMMON RULES (both bots)
 

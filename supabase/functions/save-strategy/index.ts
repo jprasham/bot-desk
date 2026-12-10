@@ -1,4 +1,4 @@
-// POST { parse_request_id, name, strategy_id?, confirm_amber } -> { strategy, version }
+// POST { parse_request_id, name, owner_name, strategy_id?, confirm_amber } -> { strategy, version }
 // Re-runs the checks on fresh reference data; red never saves; amber saves only when the PM confirms.
 import desk from "../_shared/desk.json" with { type: "json" };
 import { checkRule, type DeskConfig, type Rule } from "../_shared/checks.ts";
@@ -22,6 +22,8 @@ Deno.serve(async (req) => {
     const rule = pr.rule as Rule;
     const name = String(body.name ?? rule.name).trim().slice(0, 60);
     if (name.length < 3) throw new HttpError(400, "give the strategy a name (3+ characters)");
+    const owner = String(body.owner_name ?? "").trim().slice(0, 60);
+    if (owner.length < 2) throw new HttpError(400, "enter the strategy owner's name");
     rule.name = name;
 
     const uni = await loadUniverse(admin, rule, cfg.fyers.index_underlyings, istNow().date);
@@ -38,7 +40,7 @@ Deno.serve(async (req) => {
       const { data: clash } = await admin.from("strategies").select("slug").like("slug", `${slug}%`);
       if (clash?.some((c) => c.slug === slug)) slug = `${slug}_${(clash?.length ?? 0) + 1}`;
       const { data: s, error: e } = await admin.from("strategies")
-        .insert({ slug, name, stage: "paper", enabled: true, created_by: userId, created_by_email: email }).select("id").single();
+        .insert({ slug, name, stage: "paper", enabled: true, created_by: userId, created_by_email: email, owner_name: owner }).select("id").single();
       if (e) throw new HttpError(500, e.message);
       strategyId = s.id;
       await admin.from("stage_changes").insert({ strategy_id: strategyId, from_stage: null, to_stage: "paper", reason: "created", changed_by: userId, changed_by_email: email });
@@ -53,12 +55,12 @@ Deno.serve(async (req) => {
       strategy_id: strategyId, version, rule_text: pr.rule_text, rule,
       check_status: check.status, check_findings: check.findings,
       amber_confirmed_by: check.status === "amber" ? userId : null,
-      effective_from, created_by: userId, created_by_email: email,
+      effective_from, created_by: userId, created_by_email: email, owner_name: owner,
     }).select("id, version, effective_from").single();
     if (ve) throw new HttpError(500, ve.message);
-    await admin.from("strategies").update({ name }).eq("id", strategyId);
+    await admin.from("strategies").update({ name, owner_name: owner }).eq("id", strategyId);
     await admin.from("events").insert({ kind: "system", strategy_id: strategyId,
-      message: `${name} v${version} saved by ${email ?? "unknown"} (${check.status}) — trades from ${effective_from}` });
+      message: `${name} v${version} saved by ${owner} (${check.status}) — trades from ${effective_from}` });
 
     return json({ strategy: { id: strategyId, name }, version: v, check });
   } catch (e) {

@@ -33,6 +33,14 @@ jobs:
           version: 3.4.0
       - name: Push migrations
         run: supabase db push --remote="${{ secrets.SUPABASE_PROJECT_REF }}" --password "${{ secrets.SUPABASE_DB_PASSWORD }}" --yes
+      - name: Auth settings (open desk — the dashboard signs browsers in anonymously)
+        env:
+          REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          out=$(curl -sS -X PATCH "https://api.supabase.com/v1/projects/$REF/config/auth" \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" -H "Content-Type: application/json" \
+            -d '{"external_anonymous_users_enabled": true}')
+          echo "$out" | python3 -c "import json,sys; d=json.load(sys.stdin); v=d.get('external_anonymous_users_enabled'); print('anonymous sign-ins:', v); sys.exit(0 if v is True else 1)"
 
   functions:
     needs: migrate

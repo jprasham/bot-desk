@@ -71,7 +71,7 @@ def check_entry(req: EntryRequest, rule: dict, bot: BotState, desk: DeskView, de
 
     # 1 PM stand-down / desk halted by the drawdown ladder
     if not c.get("trade_today", True):
-        return Decision(False, "pm_stand_down", "PM stood the desk down today")
+        return Decision(False, "pm_stand_down", "all trading is suspended on the desk")
     if desk.halted_reason:
         return Decision(False, "pm_stand_down", f"desk halted: {desk.halted_reason}")
     # 2 regime roster

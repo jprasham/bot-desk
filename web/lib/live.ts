@@ -2,8 +2,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { desk, supabase } from "./supabase";
 
-export interface Strategy { id: string; slug: string; name: string; stage: string; enabled: boolean; created_at: string; created_by_email: string | null }
-export interface Version { strategy_id: string; version: number; created_by_email: string | null; rule_text: string; rule: Record<string, unknown>; check_status: string; check_findings: unknown[]; effective_from: string; created_at: string }
+export interface Strategy { id: string; slug: string; name: string; stage: string; enabled: boolean; created_at: string; created_by_email: string | null; owner_name: string | null }
+export interface Version { strategy_id: string; version: number; created_by_email: string | null; owner_name: string | null; rule_text: string; rule: Record<string, unknown>; check_status: string; check_findings: unknown[]; effective_from: string; created_at: string }
 export interface BotStateRow { strategy_id: string; status: string; status_reason: string | null; trades_today: number; loss_today_inr: number; consecutive_losses: number; updated_at: string; detail: Record<string, unknown> | null }
 export interface PnlPoint { bot: string; ts: string; realized: number; unrealized: number }
 export interface EventRow { id: number; ts: string; level: string; kind: string; strategy_id: string | null; symbol: string | null; message: string; pnl_inr: number | null }
@@ -14,14 +14,18 @@ export interface Position { strategy_id: string; symbol: string; qty: number; av
 export interface Live {
   strategies: Strategy[]; versions: Record<string, Version>; states: Record<string, BotStateRow>;
   pnl: PnlPoint[]; events: EventRow[]; controls: Controls | null; engine: EngineStatus | null;
-  positions: Position[]; prices: Record<string, number>; error: string | null; reload: () => void;
+  positions: Position[]; prices: Record<string, number>; prevClose: Record<string, number>; error: string | null; reload: () => void;
 }
+
+/** Bots shown anywhere on the desk: everything except retired (archived) ones. */
+export const activeBots = (l: Pick<Live, "strategies">) => l.strategies.filter((s) => s.stage !== "retired");
+export const ownerOf = (s: Strategy) => s.owner_name ?? s.created_by_email ?? "—";
 
 const todayIst = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 
 export function useLive(enabled: boolean): Live {
   const [s, set] = useState<Omit<Live, "reload">>({
-    strategies: [], versions: {}, states: {}, pnl: [], events: [], controls: null, engine: null, positions: [], prices: {}, error: null,
+    strategies: [], versions: {}, states: {}, pnl: [], events: [], controls: null, engine: null, positions: [], prices: {}, prevClose: {}, error: null,
   });
   const busy = useRef(false);
 
@@ -33,14 +37,14 @@ export function useLive(enabled: boolean): Live {
       const since = new Date(`${day}T00:00:00+05:30`).toISOString();
       const [st, ver, bs, pnl, ev, ctl, eng, pos, px] = await Promise.all([
         supabase.from("strategies").select("*").order("created_at"),
-        supabase.from("strategy_versions").select("strategy_id,version,rule_text,rule,check_status,check_findings,effective_from,created_at,created_by_email").order("version", { ascending: false }),
+        supabase.from("strategy_versions").select("strategy_id,version,rule_text,rule,check_status,check_findings,effective_from,created_at,created_by_email,owner_name").order("version", { ascending: false }),
         supabase.from("bot_state").select("*"),
         supabase.from("pnl_points").select("bot,ts,realized,unrealized").gte("ts", since).order("ts").limit(5000),
-        supabase.from("events").select("*").order("ts", { ascending: false }).limit(50),
+        supabase.from("events").select("*").order("ts", { ascending: false }).limit(200),
         supabase.from("desk_controls").select("*").eq("id", 1).single(),
         supabase.from("engine_status").select("*").eq("id", 1).single(),
         supabase.from("positions").select("*"),
-        supabase.from("last_prices").select("symbol,ltp").in("symbol", Object.values(desk.index_symbols)),
+        supabase.from("last_prices").select("symbol,ltp,prev_close").in("symbol", Object.values(desk.index_symbols)),
       ]);
       const err = [st, ver, bs, pnl, ev, ctl, eng, pos, px].find((r) => r.error)?.error?.message ?? null;
       const versions: Record<string, Version> = {};
@@ -52,6 +56,8 @@ export function useLive(enabled: boolean): Live {
         controls: (ctl.data ?? null) as Controls | null, engine: (eng.data ?? null) as EngineStatus | null,
         positions: (pos.data ?? []) as Position[],
         prices: Object.fromEntries(((px.data ?? []) as { symbol: string; ltp: number }[]).map((p) => [p.symbol, Number(p.ltp)])),
+        prevClose: Object.fromEntries(((px.data ?? []) as { symbol: string; prev_close: number | null }[])
+          .filter((p) => p.prev_close != null).map((p) => [p.symbol, Number(p.prev_close)])),
         error: err,
       });
     } finally {

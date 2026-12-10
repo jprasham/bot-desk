@@ -74,6 +74,7 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
   const [busy, setBusy] = useState<"parse" | "save" | null>(null);
   const [res, setRes] = useState<ParseResult | null>(null);
   const [name, setName] = useState("");
+  const [owner, setOwner] = useState(() => { try { return localStorage.getItem("botdesk.owner") ?? ""; } catch { return ""; } });
   const [confirm, setConfirm] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
@@ -86,7 +87,9 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
     setType(i.type); setExchange(i.exchange); setUnds(i.underlyings ?? []); setAllFno(i.universe === "fno_stocks"); setProduct(i.product ?? "intraday");
     setFexp(i.future_expiry ?? "near"); setLegs(i.legs ?? []); setText(v.rule_text);
     setCapital(String((v.rule.size as { capital_inr?: number })?.capital_inr ?? ""));
-    setName(live.strategies.find((s) => s.id === id)?.name ?? "");
+    const st = live.strategies.find((s) => s.id === id);
+    setName(st?.name ?? "");
+    if (st?.owner_name) setOwner(st.owner_name);
   };
 
   const universeOk = allFno && type !== "option" && exchange === "NSE";
@@ -109,7 +112,8 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
     if (!res) return;
     setBusy("save"); setErr(null);
     const r = await invoke<{ strategy: { id: string; name: string }; version: { version: number; effective_from: string } }>(
-      "save-strategy", { parse_request_id: res.id, name, strategy_id: editId || undefined, confirm_amber: confirm });
+      "save-strategy", { parse_request_id: res.id, name, owner_name: owner.trim(), strategy_id: editId || undefined, confirm_amber: confirm });
+    try { localStorage.setItem("botdesk.owner", owner.trim()); } catch { /* storage unavailable */ }
     setBusy(null);
     if (r.error) {
       setErr(r.error);
@@ -153,7 +157,7 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
               <div><div className="lbl">Edit existing</div>
                 <select value={editId} onChange={(e) => (e.target.value ? loadExisting(e.target.value) : setEditId(""))}>
                   <option value="">— new strategy —</option>
-                  {live.strategies.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  {live.strategies.filter((s) => s.stage !== "retired").map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                 </select></div>
               <div><div className="lbl">Type</div><div className="pills">
                 {(["equity", "future", "option"] as IType[]).map((t) =>
@@ -163,6 +167,9 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
                 {(["NSE", "BSE"] as const).map((x) => <button key={x} className={`pill ${exchange === x ? "on" : ""}`} onClick={() => setExchange(x)}>{x}</button>)}
               </div></div>
             </div>
+            <div><div className="lbl">Strategy owner</div>
+              <input type="text" value={owner} maxLength={60} onChange={(e) => setOwner(e.target.value)} placeholder="Your name" style={{ width: 240 }} />
+              <span className="muted" style={{ marginLeft: 8, fontSize: 12 }}>Shown on the desk card and in every log.</span></div>
             <div><div className="lbl">Capital for this strategy (₹)</div>
               <input type="number" min={1} step="any" value={capital} onChange={(e) => setCapital(e.target.value)} placeholder="e.g. 500000" style={{ width: 180 }} />
               {Number(capital) > 0 && <span className="muted" style={{ marginLeft: 8, fontSize: 12 }}>₹{Number(capital).toLocaleString("en-IN")} · margin cap {desk.desk_limits.margin_used_max_pct_of_capital}% = ₹{Math.round(Number(capital) * desk.desk_limits.margin_used_max_pct_of_capital / 100).toLocaleString("en-IN")}</span>}
@@ -231,7 +238,7 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
                 {res.check.status === "amber" && <label className="row" style={{ gap: 6 }}>
                   <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />I confirm the amber items</label>}
                 <div className="row">
-                  <button className="btn" disabled={!isPm || busy !== null || name.trim().length < 3 || (res.check.status === "amber" && !confirm)} onClick={save}>
+                  <button className="btn" disabled={!isPm || busy !== null || name.trim().length < 3 || owner.trim().length < 2 || (res.check.status === "amber" && !confirm)} onClick={save}>
                     {busy === "save" ? "Saving…" : editId ? "Save as new version" : "Save bot"}</button>
                   <span className="muted" style={{ fontSize: 12 }}>A saved version starts trading from the next session.</span>
                 </div>

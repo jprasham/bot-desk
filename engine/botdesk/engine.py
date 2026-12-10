@@ -353,7 +353,8 @@ class Engine:
             self._pnl_points()
         if now - self.timers["prices"] >= e["last_price_flush_seconds"]:
             self.timers["prices"] = now
-            rows = [{"symbol": s, "ltp": d.snap["ltp"], "ts": iso(d.snap["ts"])} for s, d in self.market.data.items() if "ltp" in d.snap]
+            rows = [{"symbol": s, "ltp": d.snap["ltp"], "ts": iso(d.snap["ts"]), "prev_close": d.snap.get("prev_close")}
+                    for s, d in self.market.data.items() if "ltp" in d.snap]
             self.store.upsert_last_prices(rows)
 
     def _in_market(self, now: int) -> bool:
@@ -776,9 +777,11 @@ class Engine:
         if not old or old == new:
             return
         if old.get("trade_today", True) and not new.get("trade_today", True):
-            self.event("control", f"PM stood the desk down: {new.get('reason')}")
+            self.event("control", f"all trading suspended — open trades closed: {new.get('reason')}")
             for g in list(self.groups.values()):
                 self._exit_group(g, "pm")
+        if not old.get("trade_today", True) and new.get("trade_today", True):
+            self.event("control", f"trading resumed: {new.get('reason')}")
         if old.get("regime") != new.get("regime"):
             self.event("control", f"regime {old.get('regime')} → {new.get('regime')}: {new.get('reason')}")
             for g in list(self.groups.values()):
