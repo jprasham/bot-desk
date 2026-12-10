@@ -10,12 +10,14 @@ import requests
 
 class MemoryStore:
     def __init__(self, controls: dict | None = None, strategies: list | None = None, instruments: list | None = None,
-                 sector_map: dict | None = None, ban_list: set | None = None):
+                 sector_map: dict | None = None, ban_list: set | None = None, results: set | None = None):
         self.controls = controls or {"trade_today": True, "regime": "neutral", "direction": "both", "max_lots": 1}
         self.strategies = strategies or []
         self.instruments = instruments or []
         self.sector = sector_map or {}
         self.ban = ban_list
+        self.results = results
+        self.trades: list = []
         self.positions: dict[tuple, dict] = {}
         self.bot_states: dict[str, dict] = {}
         self.signals: list = []
@@ -32,7 +34,11 @@ class MemoryStore:
     def load_strategies(self, day): return [s for s in self.strategies if s["effective_from"] <= day]
     def load_positions(self): return [dict(p) for p in self.positions.values()]
     def load_bot_states(self, day): return {k: v for k, v in self.bot_states.items() if v.get("session_date") == day}
-    def load_instruments(self, underlyings): return [r for r in self.instruments if r["underlying"] in underlyings]
+    def load_instruments(self, underlyings, types=None):
+        return [r for r in self.instruments if r["underlying"] in underlyings and (not types or r["type"] in types)]
+    def load_fno_underlyings(self, day):
+        return sorted({r["underlying"] for r in self.instruments if r["type"] == "future" and r.get("exchange", "NSE") == "NSE"})
+    def load_results_today(self, day): return self.results
     def load_sector_map(self): return dict(self.sector)
     def load_ban_list(self, day): return self.ban
     def realized_since(self, week_start, month_start): return dict(self.past_pnl)
@@ -49,6 +55,7 @@ class MemoryStore:
     def upsert_last_prices(self, rows): self.prices.update({r["symbol"]: r for r in rows})
     def update_engine_status(self, s): self.status.update(s)
     def upsert_bars(self, rows): self.bars.extend(rows)
+    def insert_trade(self, t): self.trades.append(dict(t))
 
 
 def auth_headers(key: str) -> dict:
@@ -114,15 +121,17 @@ class SupabaseStore:
         rows = self._select("bot_state", {"select": "*"})
         return {r["strategy_id"]: {**(r.get("detail") or {}), **r} for r in rows if (r.get("detail") or {}).get("session_date") == day}
 
-    def load_instruments(self, underlyings):
+    def load_instruments(self, underlyings, types=None):
         out = []
         names = sorted(set(underlyings))
         for i in range(0, len(names), 40):
             chunk = ",".join(f'"{n}"' for n in names[i:i + 40])
             offset = 0
             while True:
-                rows = self._select("instruments", {"underlying": f"in.({chunk})", "limit": "1000", "offset": str(offset),
-                                                    "order": "symbol"})
+                q = {"underlying": f"in.({chunk})", "limit": "1000", "offset": str(offset), "order": "symbol"}
+                if types:
+                    q["type"] = f"in.({','.join(types)})"
+                rows = self._select("instruments", q)
                 out.extend(rows)
                 if len(rows) < 1000:
                     break
@@ -130,6 +139,23 @@ class SupabaseStore:
         return out
 
     def load_sector_map(self): return {r["stock"]: r["sector_index"] for r in self._select("sector_map", {"select": "*"})}
+
+    def load_fno_underlyings(self, day):
+        names, offset = set(), 0
+        while True:
+            rows = self._select("instruments", {"select": "underlying", "type": "eq.future", "exchange": "eq.NSE",
+                                                "loaded_on": f"eq.{day}", "limit": "1000", "offset": str(offset), "order": "symbol"})
+            names |= {r["underlying"] for r in rows}
+            if len(rows) < 1000:
+                return sorted(names)
+            offset += 1000
+
+    def load_results_today(self, day):
+        """Stocks with results today; None if today's calendar load didn't succeed (entries are then refused)."""
+        ok = self._select("reference_loads", {"session_day": f"eq.{day}", "item": "eq.results_calendar", "ok": "eq.true", "limit": "1"})
+        if not ok:
+            return None
+        return {r["symbol"] for r in self._select("results_calendar", {"select": "symbol", "day": f"eq.{day}"})}
 
     def load_ban_list(self, day):
         ok = self._select("reference_loads", {"session_day": f"eq.{day}", "item": "eq.ban_list", "ok": "eq.true", "limit": "1"})
@@ -169,3 +195,4 @@ class SupabaseStore:
     def upsert_bars(self, rows):
         for i in range(0, len(rows), 1000):
             self._insert("bars_1m", rows[i:i + 1000], upsert_on="symbol,ts")
+    def insert_trade(self, t): self._insert("trades", [t])

@@ -1,8 +1,8 @@
 "use client";
 import { FunctionsHttpError } from "@supabase/supabase-js";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { Live } from "@/lib/live";
-import { exitSummary, instrumentSummary, render } from "@/lib/rule";
+import { entryLines, exitSummary, instrumentSummary, sizeSummary } from "@/lib/rule";
 import { desk, supabase } from "@/lib/supabase";
 
 type IType = "equity" | "future" | "option";
@@ -65,6 +65,7 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
   const [type, setType] = useState<IType>("future");
   const [exchange, setExchange] = useState<"NSE" | "BSE">("NSE");
   const [unds, setUnds] = useState<string[]>([]);
+  const [allFno, setAllFno] = useState(false);
   const [product, setProduct] = useState<"intraday" | "delivery">("intraday");
   const [fexp, setFexp] = useState("near");
   const [legs, setLegs] = useState<Leg[]>([]);
@@ -81,19 +82,20 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
     setEditId(id); setRes(null); setSaved(null); setErr(null);
     const v = live.versions[id];
     if (!v) return;
-    const i = v.rule.instrument as { type: IType; exchange: "NSE" | "BSE"; underlyings: string[]; product?: "intraday" | "delivery"; future_expiry?: string; legs?: Leg[] };
-    setType(i.type); setExchange(i.exchange); setUnds(i.underlyings); setProduct(i.product ?? "intraday");
+    const i = v.rule.instrument as { type: IType; exchange: "NSE" | "BSE"; underlyings?: string[]; universe?: string; product?: "intraday" | "delivery"; future_expiry?: string; legs?: Leg[] };
+    setType(i.type); setExchange(i.exchange); setUnds(i.underlyings ?? []); setAllFno(i.universe === "fno_stocks"); setProduct(i.product ?? "intraday");
     setFexp(i.future_expiry ?? "near"); setLegs(i.legs ?? []); setText(v.rule_text);
     setCapital(String((v.rule.size as { capital_inr?: number })?.capital_inr ?? ""));
     setName(live.strategies.find((s) => s.id === id)?.name ?? "");
   };
 
+  const universeOk = allFno && type !== "option" && exchange === "NSE";
   const picked = useMemo(() => ({
-    type, exchange, underlyings: unds,
+    type, exchange, underlyings: universeOk ? [] : unds, ...(universeOk ? { universe: "fno_stocks" } : {}),
     ...(type === "equity" ? { product } : {}), ...(type === "future" ? { future_expiry: fexp } : {}),
     ...(type === "option" && legs.length ? { legs } : {}),
     ...(Number(capital) > 0 ? { capital_inr: Number(capital) } : {}),
-  }), [type, exchange, unds, product, fexp, legs, capital]);
+  }), [type, exchange, unds, universeOk, product, fexp, legs, capital]);
 
   const parse = async () => {
     setBusy("parse"); setErr(null); setRes(null); setSaved(null); setConfirm(false);
@@ -165,7 +167,10 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
               <input type="number" min={1} step="any" value={capital} onChange={(e) => setCapital(e.target.value)} placeholder="e.g. 500000" style={{ width: 180 }} />
               {Number(capital) > 0 && <span className="muted" style={{ marginLeft: 8, fontSize: 12 }}>₹{Number(capital).toLocaleString("en-IN")} · margin cap {desk.desk_limits.margin_used_max_pct_of_capital}% = ₹{Math.round(Number(capital) * desk.desk_limits.margin_used_max_pct_of_capital / 100).toLocaleString("en-IN")}</span>}
             </div>
-            <div><div className="lbl">Underlying(s)</div><UnderlyingPicker type={type} exchange={exchange} value={unds} onChange={setUnds} /></div>
+            <div><div className="lbl">Underlying(s)</div>
+              {type !== "option" && exchange === "NSE" && <label className="row" style={{ gap: 6, marginBottom: 6 }}>
+                <input type="checkbox" checked={allFno} onChange={(e) => setAllFno(e.target.checked)} />Scan all F&amp;O stocks (sym = each stock in turn)</label>}
+              {!universeOk && <UnderlyingPicker type={type} exchange={exchange} value={unds} onChange={setUnds} />}</div>
             {type === "equity" && <div><div className="lbl">Product</div><div className="pills">
               {(["intraday", "delivery"] as const).map((p) => <button key={p} className={`pill ${product === p ? "on" : ""}`} onClick={() => setProduct(p)}>{p === "delivery" ? "Delivery (swing)" : "Intraday"}</button>)}
             </div></div>}
@@ -187,7 +192,7 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
             <span className="muted" style={{ fontSize: 12 }}>State every number yourself — anything the parser would have to guess comes back red.</span>
             <div className="row">
               {!text && <button className="btn ghost" onClick={() => setText(EXAMPLES[type])}>Use example</button>}
-              <button className="btn" disabled={!isPm || !unds.length || !(Number(capital) > 0) || text.trim().length < 5 || busy !== null} onClick={parse}>
+              <button className="btn" disabled={!isPm || !(unds.length || universeOk) || !(Number(capital) > 0) || text.trim().length < 5 || busy !== null} onClick={parse}>
                 {busy === "parse" ? "Reading…" : "Parse & check"}</button>
             </div>
           </div>
@@ -205,10 +210,11 @@ export function StrategyTab({ live, isPm, onSaved }: { live: Live; isPm: boolean
             <dl className="dl">
               <dt>Instrument</dt><dd>{instrumentSummary(r.instrument)}</dd>
               <dt>Side · regimes</dt><dd>{r.side} · {(r.regimes ?? []).join(", ")}</dd>
-              <dt>Entry</dt><dd>{r.entry?.condition ? <span className="code">{render(r.entry.condition)}</span> : <span className="down">none found</span>}
-                <div className="muted" style={{ fontSize: 12 }}>checked {r.entry?.evaluate?.replaceAll("_", " ")} · {r.entry?.timeframe} bars</div></dd>
+              {r.entry?.condition ? entryLines(r.entry, r.side).map(([k, v]) => <Fragment key={k}><dt>{k}</dt><dd><span className="code">{v}</span></dd></Fragment>)
+                : <><dt>Entry</dt><dd><span className="down">none found</span></dd></>}
+              <dt>Checked</dt><dd className="muted" style={{ fontSize: 12 }}>{r.entry?.evaluate?.replaceAll("_", " ")} · {r.entry?.timeframe} bars</dd>
               <dt>Exit</dt><dd>{exitSummary(r.exit ?? {})}</dd>
-              <dt>Size</dt><dd>{r.size?.lots ? `${r.size.lots} lot(s)` : r.size?.qty ? `${r.size.qty} shares` : <span className="down">not stated</span>} · max risk ₹{Number(r.size?.max_risk_inr ?? 0).toLocaleString("en-IN")}</dd>
+              <dt>Size</dt><dd>{sizeSummary(r.size ?? {}, r.exit?.stop_pct)}{r.slippage_pct != null ? ` · slippage ${r.slippage_pct}%/side` : ""}</dd>
               <dt>Capital</dt><dd>{r.size?.capital_inr ? `₹${Number(r.size.capital_inr).toLocaleString("en-IN")}` : <span className="down">not set</span>}</dd>
               <dt>Entry window</dt><dd>{r.window?.entries?.join(" – ")}</dd>
               <dt>Limits</dt><dd className="muted" style={{ fontSize: 12 }}>{Object.entries(r.limits ?? {}).map(([k, v]) => `${k.replaceAll("_", " ")} ${v}`).join(" · ")}</dd>

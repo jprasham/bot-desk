@@ -25,6 +25,7 @@ class SymbolData:
     daily: list[Bar] = field(default_factory=list)    # completed daily bars (history only)
     snap: dict = field(default_factory=dict)          # ltp, vwap, day_open/high/low, prev_close, oi, volume_today, ts
     last_cum_vol: float | None = None
+    hist5: list[Bar] = field(default_factory=list)    # 5-minute history (volume profile, early-day prices)
 
 
 def ist_day_start(t: int) -> int:
@@ -88,6 +89,11 @@ class Market:
         have = {b.t for b in d.minute}
         d.minute = sorted(d.minute + [Bar(int(c[0]), c[1], c[2], c[3], c[4], c[5] if len(c) > 5 else 0)
                                       for c in candles if int(c[0]) not in have], key=lambda b: b.t)
+
+    def load_5m_history(self, symbol: str, candles: list[list]) -> None:
+        """Fyers history candles [ts, o, h, l, c, v] (resolution 5)."""
+        self.sym(symbol).hist5 = sorted((Bar(int(c[0]), c[1], c[2], c[3], c[4], c[5] if len(c) > 5 else 0) for c in candles),
+                                        key=lambda b: b.t)
 
     def load_daily_history(self, symbol: str, candles: list[list], today_start: int) -> None:
         self.sym(symbol).daily = [Bar(int(c[0]), c[1], c[2], c[3], c[4], c[5] if len(c) > 5 else 0)

@@ -44,13 +44,13 @@ export function RiskTab({ live }: { live: Live }) {
             <thead><tr><th>Bot</th><th>Loss today vs limit</th><th>Trades vs max</th><th>Losses in a row</th><th>Status</th></tr></thead>
             <tbody>
               {live.strategies.filter((s) => s.stage === "paper").map((s) => {
-                const lim = (live.versions[s.id]?.rule.limits ?? {}) as Record<string, number>;
+                const lim = (live.versions[s.id]?.rule.limits ?? {}) as Record<string, number | undefined>;
                 const st = live.states[s.id];
                 return (
                   <tr key={s.id}><td>{s.name}</td>
-                    <td>{bar(Number(st?.loss_today_inr ?? 0), lim.daily_loss_inr)}<span className="muted" style={{ fontSize: 12 }}>{inr(-(st?.loss_today_inr ?? 0))} / ₹{(lim.daily_loss_inr ?? 0).toLocaleString("en-IN")}</span></td>
-                    <td>{st?.trades_today ?? 0} / {lim.max_trades_day}</td>
-                    <td>{st?.consecutive_losses ?? 0} / {lim.consecutive_losses}</td>
+                    <td>{bar(Number(st?.loss_today_inr ?? 0), lim.daily_loss_inr ?? 0)}<span className="muted" style={{ fontSize: 12 }}>{inr(-(st?.loss_today_inr ?? 0))} / ₹{(lim.daily_loss_inr ?? 0).toLocaleString("en-IN")}</span></td>
+                    <td>{st?.trades_today ?? 0} / {lim.max_trades_day ?? "no cap"}</td>
+                    <td>{st?.consecutive_losses ?? 0} / {lim.consecutive_losses ?? "no cap"}</td>
                     <td>{s.enabled ? st?.status ?? "scanning" : "off"}{st?.status_reason ? ` — ${st.status_reason}` : ""}</td></tr>
                 );
               })}

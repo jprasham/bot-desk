@@ -14,6 +14,7 @@ import io
 import os
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
@@ -24,7 +25,7 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from botdesk import config  # noqa: E402
 from botdesk.engine import TICK_FIELDS, Engine  # noqa: E402
-from botdesk.feed import FyersFeed  # noqa: E402
+from botdesk.feed import FyersFeed, map_fields  # noqa: E402
 from botdesk.fyers.auth import Credentials, get_access_token  # noqa: E402
 from botdesk.reference import ReferenceLoader  # noqa: E402
 from botdesk.store import SupabaseStore, auth_headers  # noqa: E402
@@ -68,6 +69,74 @@ def warm_history(fy, eng: Engine, cfg: dict, day: str) -> None:
             if r.get("s") == "ok":
                 eng.market.load_daily_history(sym, r.get("candles", []), start_today)
             time.sleep(1.3)
+
+
+def warm_5m(fy, eng: Engine, cfg: dict, day: str) -> None:
+    """5-minute history for polled symbols whose bots read chg_since / rel_volume_session
+    (20-day volume profile; prices before the anchor time when the run starts late)."""
+    want = set()
+    for b in eng.bots.values():
+        text = str(b.rule)
+        if "rel_volume_session" in text or "chg_since" in text:
+            want |= {s for t in b.targets for s in [t.spot, *(c.symbol for c in t.contracts)]} & eng.polled
+    if not want:
+        return
+    lim = cfg["fyers"]["limits"][cfg["fyers"]["plan"]]
+    gap = 60 / (lim["data_per_min"] - 10)          # leave room for the quote poller running alongside
+    today = datetime.fromisoformat(day).date()
+    ok = 0
+    for sym in sorted(want):
+        r = fy.history({"symbol": sym, "resolution": "5", "date_format": "1",
+                        "range_from": str(today - timedelta(days=cfg["engine"]["history_days_5m"])), "range_to": str(today), "cont_flag": "1"})
+        if r.get("s") == "ok":
+            eng.market.load_5m_history(sym, [c for c in r.get("candles", []) if c[0] + 300 <= time.time()])
+            ok += 1
+        else:
+            log(f"history 5m {sym}: {r.get('message')}")
+        time.sleep(gap)
+    log(f"5-min history loaded for {ok}/{len(want)} symbols")
+
+
+def _safe(fn, *a):
+    try:
+        fn(*a)
+    except Exception as e:
+        log(f"{fn.__name__} failed: {e}")
+
+
+class QuotePoller(threading.Thread):
+    """Reads polled symbols (beyond the websocket limit) by REST quotes every session.poll_seconds -> feed queue."""
+
+    def __init__(self, fy, cfg: dict, eng: Engine, q, open_ts: int):
+        super().__init__(daemon=True)
+        self.fy, self.cfg, self.eng, self.q, self.open_ts = fy, cfg, eng, q, open_ts
+        self.stop = threading.Event()
+        lim = cfg["fyers"]["limits"][cfg["fyers"]["plan"]]
+        self.per, self.gap = lim["quotes_per_request"], 60 / lim["data_per_min"] + 0.05
+        self.last_err = 0.0
+
+    def run(self):
+        while not self.stop.is_set():
+            t0 = time.time()
+            syms = sorted(self.eng.polled)
+            if syms and t0 >= self.open_ts - 60:
+                for i in range(0, len(syms), self.per):
+                    try:
+                        r = self.fy.quotes({"symbols": ",".join(syms[i:i + self.per])}) or {}
+                        now = int(time.time())
+                        for d in r.get("d", []):
+                            if d.get("s") == "ok" and d.get("v"):
+                                self.q.put((d["n"], now, map_fields(d["v"], self.cfg["quote_fields"])))
+                        if r.get("s") not in (None, "ok") and time.time() - self.last_err > 300:
+                            self.last_err = time.time()
+                            log(f"quotes: {r.get('code')} {r.get('message')}")
+                    except Exception as e:
+                        if time.time() - self.last_err > 300:
+                            self.last_err = time.time()
+                            log(f"quotes failed: {e}")
+                    if self.stop.wait(self.gap):
+                        return
+            self.stop.wait(max(1.0, self.cfg["session"]["poll_seconds"] - (time.time() - t0)))
 
 
 def upload_ticks(cfg: dict, key: str, day: str, run: str, ticks: list) -> None:
@@ -164,10 +233,27 @@ def main() -> int:
     eng.start(int(time.time()))
     warm_history(fy, eng, cfg, day)
     beat()
+    # Hand-over: an earlier run still trading (am until 12:20) keeps the desk; this run takes it once that one stops,
+    # reloading positions and bot state that run saved on shutdown.
+    handover = max((at(day, r["stop_ist"]) for r in cfg["session"]["runs"] if at(day, r["start_ist"]) < start < at(day, r["stop_ist"])),
+                   default=0)
+    if handover and time.time() < handover + 20:
+        log(f"warm-up done; waiting for the earlier run to stop at {datetime.fromtimestamp(handover, IST):%H:%M} IST")
+        while time.time() < handover + 20:
+            time.sleep(5)
+            beat()
+        eng.reload(int(time.time()))
     feed.start()
+    poller = QuotePoller(fy, cfg, eng, feed.q, at(day, cfg["session"]["market_open"]))
+    poller.start()
+    # 5-minute history (≈4–6 min for the F&O list) loads in the background: stops, exits and the feed run meanwhile;
+    # rules that read it simply don't fire until it is in.
+    for sym in list(eng.polled):
+        eng.market.sym(sym)                    # create entries here: the loader thread then only fills them in
+    threading.Thread(target=lambda: _safe(warm_5m, fy, eng, cfg, day), daemon=True).start()
 
     no_tick_deadline = at(day, cfg["session"]["market_open"]) + 10 * 60
-    log(f"live until {run_cfg['stop_ist']} IST — {len(eng.subscribed)} symbols")
+    log(f"live until {run_cfg['stop_ist']} IST — {len(eng.subscribed)} streamed, {len(eng.polled)} polled")
     last_beat = 0.0
     last_err: dict[str, float] = {}
 
@@ -204,6 +290,7 @@ def main() -> int:
                 break
         clean = True
     finally:
+        poller.stop.set()
         feed.close()
         guarded(eng.shutdown)
         upload_ticks(cfg, key, day, args.run, eng.tick_log)

@@ -13,7 +13,10 @@ const TYPES = new Set(["equity", "future", "option"]);
 function validPicked(p: unknown): Picked {
   const o = p as Picked;
   if (!o || !TYPES.has(o.type) || !["NSE", "BSE"].includes(o.exchange)) throw new HttpError(400, "pick an instrument type and exchange");
-  if (!Array.isArray(o.underlyings) || !o.underlyings.length || o.underlyings.length > 100 || !o.underlyings.every((u) => /^[A-Z0-9&_-]{1,30}$/.test(u)))
+  if (o.universe !== undefined) {
+    if (o.universe !== "fno_stocks" || o.type === "option" || o.exchange !== "NSE") throw new HttpError(400, "all-F&O-stocks scans NSE stocks or stock futures");
+    o.underlyings = [];
+  } else if (!Array.isArray(o.underlyings) || !o.underlyings.length || o.underlyings.length > 100 || !o.underlyings.every((u) => /^[A-Z0-9&_-]{1,30}$/.test(u)))
     throw new HttpError(400, "pick 1–100 underlyings");
   if (o.capital_inr != null && !(typeof o.capital_inr === "number" && o.capital_inr > 0)) throw new HttpError(400, "capital must be a positive number");
   return o;

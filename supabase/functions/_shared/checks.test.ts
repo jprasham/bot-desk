@@ -18,8 +18,9 @@ const uni: Universe = {
   underlying: (n, t) => { const r = FIXTURE[n]; return r ? { exists: r.types.includes(t), inBan: r.ban, lotSize: r.lot, price: r.price } : { exists: false }; },
   tickerExists: (s) => s === "NSE:HDFCBANK-EQ",
   optionPremium: () => 120,
+  fnoStockCount: () => 219,
 };
-const blind: Universe = { underlying: () => null, tickerExists: () => null, optionPremium: () => null };
+const blind: Universe = { underlying: () => null, tickerExists: () => null, optionPremium: () => null, fnoStockCount: () => null };
 
 const LIMITS = { max_open_lots: 2, per_symbol_per_day: 1, cooldown_after_stop_min: 15, max_trades_day: 10, daily_loss_inr: 25000, consecutive_losses: 4, consecutive_loss_pause_min: 60 };
 
@@ -202,4 +203,36 @@ test("strategy without its own capital -> red", () => {
   const rule = b2();
   delete rule.size.capital_inr;
   assert.ok(codes(checkRule(rule, B2_TEXT, cfg, uni)).includes("red:no_capital"));
+});
+
+// ---------------------------------------------------------------- universe bots in strategies/*.yaml
+const strategy = (slug: string) =>
+  YAML.parse(readFileSync(new URL(`../../../strategies/${slug}.yaml`, import.meta.url), "utf8")) as { rule: Rule; rule_text: string };
+
+test("both PM bots pass the checks (Relative Strength: only the note on 'strong'/'weak')", () => {
+  const rs = strategy("relative_strength");
+  assert.deepEqual(checkRule(rs.rule, rs.rule_text, cfg, uni).findings.map((f) => f.code), ["vague_words"]);
+  const rv = strategy("reversal");
+  assert.equal(checkRule(rv.rule, rv.rule_text, cfg, uni).status, "pass");
+});
+
+test("universe rule without the F&O list loaded is amber, never red", () => {
+  const { rule, rule_text } = strategy("reversal");
+  const r = checkRule(rule, rule_text, cfg, blind);
+  assert.ok(r.findings.some((f) => f.code === "universe_unverified"));
+  assert.ok(!r.findings.some((f) => f.level === "red"));
+});
+
+test("'both' needs a short condition; exit-only functions are refused in entries; numbers must be typed", () => {
+  const { rule, rule_text } = strategy("reversal");
+  const noShort = structuredClone(rule); noShort.entry.short_condition = null;
+  assert.ok(checkRule(noShort, rule_text, cfg, uni).findings.some((f) => f.code === "side_both"));
+  const exitFnInEntry = structuredClone(rule);
+  exitFnInEntry.entry.condition = { op: ">", left: { fn: "position_dir", args: [] }, right: { num: 0, unit: "abs" } };
+  assert.ok(checkRule(exitFnInEntry, rule_text, cfg, uni).findings.some((f) => f.code === "entry_measurable" && /exit condition/.test(f.message)));
+  const untyped = structuredClone(rule); untyped.size.max_position_inr = 250000;
+  assert.ok(checkRule(untyped, rule_text, cfg, uni).findings.some((f) => f.code === "size_number_not_typed"));
+  const wrongTime = structuredClone(rule);
+  wrongTime.entry.rank_by = { fn: "abs", args: [{ fn: "chg_since", args: [{ ref: "sym" }, { at: "10:15" }] }] };
+  assert.ok(checkRule(wrongTime, rule_text, cfg, uni).findings.some((f) => /10:15/.test(f.message)));
 });

@@ -60,7 +60,8 @@ session:
   market_open: "09:15"
   market_close: "15:30"
   square_off_default: "15:15"
-  feed_stale_seconds: 5
+  feed_stale_seconds: 30        # no tick from any streamed symbol this long -> no new entries
+  poll_seconds: 60              # symbols beyond the websocket limit (universe bots) are read by REST quotes this often
   # Ignore a print this % away from the last 1-minute average price until a second print confirms it.
   bad_tick_filter_pct: { equity: 2, future: 2, option: 10, index: 2 }
   runs:                       # GitHub-hosted jobs cap at 6 h, so the day is two chained runs
@@ -191,6 +192,39 @@ reference:
     - { symbol: NSE:NIFTYREALTY-INDEX,  csv: https://niftyindices.com/IndexConstituent/ind_niftyrealtylist.csv }
     - { symbol: NSE:NIFTYMEDIA-INDEX,   csv: https://niftyindices.com/IndexConstituent/ind_niftymedialist.csv }
     - { symbol: NSE:NIFTYPSUBANK-INDEX, csv: https://niftyindices.com/IndexConstituent/ind_niftypsubanklist.csv }
+    # Added Dec 2026 so universe bots cover the F&O list: 201 of 219 F&O stocks map to one of these (probe-universe run).
+    - { symbol: NSE:FINNIFTY-INDEX,          csv: https://niftyindices.com/IndexConstituent/ind_niftyfinancelist.csv }
+    - { symbol: NSE:NIFTYCONSRDURBL-INDEX,   csv: https://niftyindices.com/IndexConstituent/ind_niftyconsumerdurableslist.csv }
+    - { symbol: NSE:NIFTYHEALTHCARE-INDEX,   csv: https://niftyindices.com/IndexConstituent/ind_niftyhealthcarelist.csv }
+    - { symbol: NSE:NIFTYCHEMICALS-INDEX,    csv: https://niftyindices.com/IndexConstituent/ind_niftychemicals_list.csv }
+    - { symbol: NSE:NIFTYCAPITALMKT-INDEX,   csv: https://niftyindices.com/IndexConstituent/ind_niftycapitalmarkets_list.csv }
+    - { symbol: NSE:NIFTYINFRA-INDEX,        csv: https://niftyindices.com/IndexConstituent/ind_niftyinfralist.csv }
+    - { symbol: NSE:NIFTYINDDEFENCE-INDEX,   csv: https://niftyindices.com/IndexConstituent/ind_niftyindiadefence_list.csv }
+    - { symbol: NSE:NIFTYCPSE-INDEX,         csv: https://niftyindices.com/IndexConstituent/ind_niftycpselist.csv }
+    - { symbol: NSE:NIFTYPSE-INDEX,          csv: https://niftyindices.com/IndexConstituent/ind_niftypselist.csv }
+    - { symbol: NSE:NIFTYCOMMODITIES-INDEX,  csv: https://niftyindices.com/IndexConstituent/ind_niftycommoditieslist.csv }
+    - { symbol: NSE:NIFTYSERVSECTOR-INDEX,   csv: https://niftyindices.com/IndexConstituent/ind_niftyservicelist.csv }
+    - { symbol: NSE:NIFTYCONSUMPTION-INDEX,  csv: https://niftyindices.com/IndexConstituent/ind_niftyconsumptionlist.csv }
+    - { symbol: NSE:NIFTYINDDIGITAL-INDEX,   csv: https://niftyindices.com/IndexConstituent/ind_niftyindiadigital_list.csv }
+    - { symbol: NSE:NIFTYINDTOURISM-INDEX,   csv: https://niftyindices.com/IndexConstituent/ind_niftyindiatourism_list.csv }
+    - { symbol: NSE:NIFTYINDIAMFG-INDEX,     csv: https://niftyindices.com/IndexConstituent/ind_niftyindiamanufacturing_list.csv }
+    - { symbol: NSE:NIFTYHOUSING-INDEX,      csv: https://niftyindices.com/IndexConstituent/ind_niftyhousing_list.csv }
+    - { symbol: NSE:NIFTYCOREHOUSING-INDEX,  csv: https://niftyindices.com/IndexConstituent/ind_niftycorehousing_list.csv }
+  # Results days (bots with limits.skip_results_day). NSE's board-meeting calendar; a row counts when its purpose matches.
+  results_calendar:
+    url: https://www.nseindia.com/api/event-calendar
+    referer: https://www.nseindia.com/
+    purpose_regex: "(?i)financial results"
+
+# Fields read from Fyers REST quotes (fy.quotes()["d"][i]["v"]) for polled symbols; same keys as feed_fields.
+quote_fields:
+  ltp: [lp]
+  volume_today: [volume]
+  vwap: [atp]
+  day_open: [open_price]
+  day_high: [high_price]
+  day_low: [low_price]
+  prev_close: [prev_close_price]
 
 # Fields read from Fyers data-socket SymbolUpdate messages (candidates, first match wins).
 feed_fields:
@@ -209,6 +243,7 @@ feed_fields:
 engine:
   run_stale_seconds: 600      # a run with no heartbeat this long is taken over by the next trigger
   history_days_1m: 5
+  history_days_5m: 40         # calendar days of 5-min bars for symbols a rel_volume_session / chg_since rule reads
   history_days_1d: 400
   control_poll_seconds: 1
   heartbeat_seconds: 5

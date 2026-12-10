@@ -9,6 +9,7 @@ on:
       - "supabase/migrations/**"
       - "supabase/functions/**"
       - "config/desk.yaml"
+      - "strategies/**"
       - ".github/workflows/supabase-deploy.yml"
   workflow_dispatch:
 
@@ -59,3 +60,17 @@ jobs:
           rm -f "$RUNNER_TEMP/fn.env"
       - name: Deploy functions
         run: supabase functions deploy enter parse-strategy save-strategy dispatch-engine --remote="${{ secrets.SUPABASE_PROJECT_REF }}" --use-api --no-verify-jwt --import-map supabase/functions/deno.json --yes
+
+  seed:
+    # strategies/*.yaml -> bots (checks run first; red never saves; unchanged files are skipped)
+    needs: migrate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Save strategy files
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: deno run -A --config supabase/functions/deno.json supabase/functions/_shared/deno/seed.ts

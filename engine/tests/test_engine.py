@@ -19,6 +19,7 @@ FUT, IDX, EQ = "NSE:HDFCBANK26DECFUT", "NSE:NIFTYBANK-INDEX", "NSE:HDFCBANK-EQ"
 
 def cfg():
     c = copy.deepcopy(config.load())
+    c["session"]["feed_stale_seconds"] = 5          # the tests' silent windows are sized for a 5 s threshold
     return c
 
 

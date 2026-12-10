@@ -1,12 +1,13 @@
 // Turns the parser's output + what the PM picked in the Strategy tab + desk defaults into a Rule.
 // Every field filled from a default is listed in defaults_applied, which the checks show as amber.
-import type { Cond } from "./expr.ts";
+import type { Cond, Value } from "./expr.ts";
 import type { InstrumentType, Leg, Rule } from "./checks.ts";
 
 export interface Picked {
   type: InstrumentType;
   exchange: "NSE" | "BSE";
   underlyings: string[];
+  universe?: "fno_stocks";        // scan every F&O stock instead of named underlyings
   product?: "intraday" | "delivery";
   future_expiry?: "near" | "next" | "far";
   legs?: Leg[];
@@ -18,15 +19,17 @@ export interface ParseOutput {
   name: string | null;
   side: "long" | "short" | "both" | null;
   regimes: string[] | null;
-  entry: { condition: Cond | null; evaluate: "on_bar_close" | "on_tick" | null; timeframe: string | null };
+  entry: { condition: Cond | null; short_condition?: Cond | null; evaluate: "on_bar_close" | "on_tick" | null; timeframe: string | null;
+           rank_by?: Value | null; record?: Record<string, Value> | null };
   exit: {
     target_pct: number | null; stop_pct: number | null; trailing_stop_pct: number | null;
     target_inr: number | null; stop_inr: number | null; time_stop_min: number | null;
     hold_days: number | null; square_off: string | null; condition: Cond | null;
   };
-  size: { lots: number | null; qty: number | null; max_risk_inr: number | null };
+  size: { lots: number | null; qty: number | null; max_risk_inr: number | null; risk_per_trade_inr?: number | null; max_position_inr?: number | null };
+  slippage_pct?: number | null;
   window: { start: string | null; end: string | null };
-  limits: Record<string, number | null>;
+  limits: Record<string, number | boolean | null>;
   legs: Leg[] | null;
   product: "intraday" | "delivery" | null;
   future_expiry: "near" | "next" | "far" | null;
@@ -56,7 +59,9 @@ export function buildRule(p: ParseOutput, picked: Picked, cfg: BuilderConfig): R
     return dflt;
   };
 
-  const instrument: Rule["instrument"] = { type: picked.type, exchange: picked.exchange, underlyings: picked.underlyings };
+  const instrument: Rule["instrument"] = picked.universe
+    ? { type: picked.type, exchange: picked.exchange, universe: picked.universe }
+    : { type: picked.type, exchange: picked.exchange, underlyings: picked.underlyings };
   if (picked.type === "equity") instrument.product = picked.product ?? pick(p.product, "intraday", "instrument.product");
   if (picked.type === "future") instrument.future_expiry = picked.future_expiry ?? pick(p.future_expiry, "near", "instrument.future_expiry");
   if (picked.type === "option") {
@@ -81,13 +86,20 @@ export function buildRule(p: ParseOutput, picked: Picked, cfg: BuilderConfig): R
     square_off: intraday ? pick(x.square_off, cfg.session.square_off_default, "exit.square_off") : null,
   };
 
-  const size: Rule["size"] = { max_risk_inr: pick(p.size.max_risk_inr, d.size.max_risk_inr, "size.max_risk_inr") };
+  const riskPer = p.size.risk_per_trade_inr ?? null;
+  const size: Rule["size"] = { max_risk_inr: pick(p.size.max_risk_inr ?? riskPer, d.size.max_risk_inr, "size.max_risk_inr") };
   if (picked.capital_inr && picked.capital_inr > 0) size.capital_inr = picked.capital_inr;
-  if (picked.type === "equity") { if (p.size.qty) size.qty = p.size.qty; }          // no default qty: stated or red
+  if (riskPer) size.risk_per_trade_inr = riskPer;
+  if (p.size.max_position_inr) size.max_position_inr = p.size.max_position_inr;
+  if (picked.type === "equity") { if (p.size.qty) size.qty = p.size.qty; }          // no default qty: stated, risk-sized or red
   else size.lots = pick(p.size.lots, d.size.lots, "size.lots");
 
-  const limits: Record<string, number> = {};
-  for (const k of LIMIT_KEYS) limits[k] = pick(p.limits?.[k], d.limits[k], `limits.${k}`);
+  const limits: Record<string, number | boolean> = {};
+  for (const k of LIMIT_KEYS) limits[k] = pick(p.limits?.[k] as number | null | undefined, d.limits[k], `limits.${k}`);
+  for (const k of ["max_open_positions", "skip_results_day"] as const) {
+    const v = p.limits?.[k];
+    if (v !== null && v !== undefined) limits[k] = v;
+  }
 
   const window: Rule["window"] = {
     entries: [pick(p.window.start, d.window.entries[0], "window.entries"),
@@ -101,10 +113,14 @@ export function buildRule(p: ParseOutput, picked: Picked, cfg: BuilderConfig): R
     instrument, side, regimes,
     entry: {
       condition: (p.entry.condition ?? null) as Cond,
+      ...(p.entry.short_condition ? { short_condition: p.entry.short_condition } : {}),
       evaluate: pick(p.entry.evaluate, d.evaluate as "on_bar_close", "entry.evaluate"),
       timeframe: pick(p.entry.timeframe, d.timeframe, "entry.timeframe"),
+      ...(p.entry.rank_by ? { rank_by: p.entry.rank_by } : {}),
+      ...(p.entry.record && Object.keys(p.entry.record).length ? { record: p.entry.record } : {}),
     },
     exit, size, limits, window,
+    ...(p.slippage_pct != null ? { slippage_pct: p.slippage_pct } : {}),
     defaults_applied: [...new Set(defaults)],
     questions,
   };

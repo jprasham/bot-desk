@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -78,6 +79,22 @@ def parse_ban_csv(text: str) -> set[str]:
     return out
 
 
+def parse_results_calendar(rows: list, purpose_regex: str) -> list[tuple[str, str, str]]:
+    """NSE event-calendar rows -> (symbol, ISO day, purpose) for results meetings."""
+    pat = re.compile(purpose_regex)
+    out = []
+    for r in rows or []:
+        text = f"{r.get('purpose') or ''} {r.get('bm_desc') or ''}"
+        if not r.get("symbol") or not r.get("date") or not pat.search(text):
+            continue
+        try:
+            day = datetime.strptime(r["date"], "%d-%b-%Y").date().isoformat()
+        except ValueError:
+            continue
+        out.append((str(r["symbol"]).upper(), day, (r.get("purpose") or "")[:120]))
+    return out
+
+
 def parse_constituents(text: str) -> list[str]:
     r = csv.DictReader(io.StringIO(text))
     return [row["Symbol"].strip().upper() for row in r if row.get("Symbol")]
@@ -94,6 +111,7 @@ class ReferenceLoader:
     def run(self) -> dict:
         n = self.symbol_masters()
         self.ban_list()
+        self.results_calendar()
         self.sectors()
         self.prices()
         return {"instruments": n}
@@ -128,6 +146,20 @@ class ReferenceLoader:
             self.record("ban_list", True, len(names), ", ".join(sorted(names))[:300] or "none in ban")
         except Exception as e:
             self.record("ban_list", False, None, str(e)[:300])
+
+    def results_calendar(self) -> None:
+        rc = self.cfg["reference"]["results_calendar"]
+        try:
+            r = requests.get(rc["url"], headers={**UA, "Referer": rc["referer"]}, timeout=30)
+            r.raise_for_status()
+            rows = parse_results_calendar(r.json(), rc["purpose_regex"])
+            if rows:
+                self.store._insert("results_calendar", [{"symbol": s, "day": d, "purpose": p, "loaded_on": self.day} for s, d, p in rows],
+                                   upsert_on="symbol,day")
+            today = sorted(s for s, d, _ in rows if d == self.day)
+            self.record("results_calendar", True, len(rows), f"today: {', '.join(today) or 'none'}"[:300])
+        except Exception as e:
+            self.record("results_calendar", False, None, str(e)[:300])
 
     def sectors(self) -> None:
         seen: dict[str, str] = {}

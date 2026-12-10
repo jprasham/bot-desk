@@ -12,6 +12,7 @@ export interface UniverseData {
   rows: InstrumentRow[];                         // rows for the rule's underlyings + explicit tickers
   prices: Record<string, number>;                // last_prices
   indexUnderlyings: Record<string, string>;      // NIFTY -> NSE:NIFTY50-INDEX
+  fnoStocks?: number;                            // stock underlyings with NSE futures today (universe rules)
 }
 
 export function spotSymbol(name: string, exchange: "NSE" | "BSE", d: UniverseData): string {
@@ -50,6 +51,9 @@ export function buildUniverse(d: UniverseData): Universe {
     tickerExists(t) {
       if (!d.loaded) return null;
       return d.rows.some((r) => r.symbol === t) || Object.values(d.indexUnderlyings).includes(t);
+    },
+    fnoStockCount() {
+      return d.loaded && d.fnoStocks !== undefined ? d.fnoStocks : null;
     },
     optionPremium(name, exchange, leg: Leg) {
       if (!d.loaded || leg.strike.mode !== "atm_offset") return null;   // delta/premium modes need the live chain

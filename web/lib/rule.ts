@@ -10,6 +10,7 @@ export function render(c: unknown): string {
   if ("ref" in o) return String(o.ref);
   if ("tf" in o) return String(o.tf);
   if ("int" in o) return String(o.int);
+  if ("at" in o) return String(o.at);
   if ("fn" in o) return `${o.fn}(${(o.args as unknown[]).map(render).join(", ")})`;
   if (o.op === "and" || o.op === "or") return (o.args as Any[]).map((a) => ("args" in a ? `(${render(a)})` : render(a))).join(` ${o.op} `);
   if (o.op === "not") return `not (${render(o.arg)})`;
@@ -32,7 +33,7 @@ export function exitSummary(x: Any): string {
 }
 
 export function instrumentSummary(i: Any): string {
-  const u = (i.underlyings as string[]).join(", ");
+  const u = i.universe === "fno_stocks" ? "All F&O stocks" : ((i.underlyings as string[]) ?? []).join(", ");
   if (i.type === "equity") return `${u} · equity ${i.product} · ${i.exchange}`;
   if (i.type === "future") return `${u} · futures (${i.future_expiry}) · ${i.exchange}`;
   const legs = ((i.legs as Any[]) ?? []).map((l) => {
@@ -41,6 +42,22 @@ export function instrumentSummary(i: Any): string {
     return `${l.action} ${l.ratio}× ${k} ${l.right} (${String(l.expiry).replace("_", " ")})`;
   });
   return `${u} · options · ${legs.join(" + ") || "legs from text"} · ${i.exchange}`;
+}
+
+/** Entry lines: long/short when the rule trades both sides. */
+export function entryLines(e: Any, side: string): [string, string][] {
+  const out: [string, string][] = side === "both" && e.short_condition
+    ? [["Long when", render(e.condition)], ["Short when", render(e.short_condition)]]
+    : [[side === "short" ? "Short when" : "Long when", render(e.condition)]];
+  if (e.rank_by) out.push(["Rank by", `${render(e.rank_by)} (highest first)`]);
+  return out;
+}
+
+export function sizeSummary(z: Any, stopPct?: unknown): string {
+  const r = (n: unknown) => `₹${Number(n).toLocaleString("en-IN")}`;
+  if (z.risk_per_trade_inr) return `risk ${r(z.risk_per_trade_inr)} per trade → qty = ${r(z.risk_per_trade_inr)} ÷ (${stopPct ?? "?"}% stop)` +
+    (z.max_position_inr ? ` · max ${r(z.max_position_inr)} per stock` : "");
+  return `${z.lots ? `${z.lots} lot(s)` : z.qty ? `${z.qty} shares` : "not stated"} · max risk ${r(z.max_risk_inr ?? 0)}`;
 }
 
 export const inr = (n: number | null | undefined, sign = true) =>

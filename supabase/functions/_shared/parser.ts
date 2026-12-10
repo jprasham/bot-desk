@@ -19,8 +19,11 @@ export const parseOutputSchema = {
     regimes: { anyOf: [{ type: "array", items: { enum: ["bull", "neutral", "bear", "volatile"] } }, { type: "null" }] },
     entry: { type: "object", additionalProperties: false, required: ["condition", "evaluate", "timeframe"],
       properties: { condition: { anyOf: [{ $ref: "#/$defs/cond" }, { type: "null" }] },
+                    short_condition: { anyOf: [{ $ref: "#/$defs/cond" }, { type: "null" }] },
                     evaluate: { enum: ["on_bar_close", "on_tick", null] },
-                    timeframe: { anyOf: [{ $ref: "#/$defs/tfstr" }, { type: "null" }] } } },
+                    timeframe: { anyOf: [{ $ref: "#/$defs/tfstr" }, { type: "null" }] },
+                    rank_by: { anyOf: [{ $ref: "#/$defs/value" }, { type: "null" }] },
+                    record: { anyOf: [{ type: "object", additionalProperties: { $ref: "#/$defs/value" } }, { type: "null" }] } } },
     exit: { type: "object", additionalProperties: false,
       required: ["target_pct", "stop_pct", "trailing_stop_pct", "target_inr", "stop_inr", "time_stop_min", "hold_days", "square_off", "condition"],
       properties: { target_pct: N("number"), stop_pct: N("number"), trailing_stop_pct: N("number"), target_inr: N("number"),
@@ -28,10 +31,11 @@ export const parseOutputSchema = {
                     square_off: { anyOf: [{ $ref: "#/$defs/hhmm" }, { type: "null" }] },
                     condition: { anyOf: [{ $ref: "#/$defs/cond" }, { type: "null" }] } } },
     size: { type: "object", additionalProperties: false, required: ["lots", "qty", "max_risk_inr"],
-      properties: { lots: N("integer"), qty: N("integer"), max_risk_inr: N("number") } },
+      properties: { lots: N("integer"), qty: N("integer"), max_risk_inr: N("number"), risk_per_trade_inr: N("number"), max_position_inr: N("number") } },
+    slippage_pct: N("number"),
     window: { type: "object", additionalProperties: false, required: ["start", "end"],
       properties: { start: { anyOf: [{ $ref: "#/$defs/hhmm" }, { type: "null" }] }, end: { anyOf: [{ $ref: "#/$defs/hhmm" }, { type: "null" }] } } },
-    limits: { type: "object", additionalProperties: N("number") },
+    limits: { type: "object", additionalProperties: { type: ["number", "boolean", "null"] } },
     legs: { anyOf: [{ type: "array", minItems: 1, maxItems: 4, items: { $ref: "#/$defs/leg" } }, { type: "null" }] },
     product: { enum: ["intraday", "delivery", null] },
     future_expiry: { enum: ["near", "next", "far", null] },
@@ -65,7 +69,7 @@ Condition grammar (entry.condition and exit.condition):
 - logic: {"op":"and"|"or","args":[cond,cond,...]}, {"op":"not","arg":cond}
 - compare: {"op":"<"|"<="|">"|">="|"crosses_above"|"crosses_below","left":value,"right":value}
 - value: {"num":n,"unit":"pct"|"abs"} | {"fn":name,"args":[arg,...]} | {"op":"+"|"-"|"*"|"/","left":value,"right":value}
-- arg: value | {"ref":symbol} | {"tf":"15m"} | {"int":n}
+- arg: value | {"ref":symbol} | {"tf":"15m"} | {"int":n} | {"at":"HH:MM"} (a time of day, for chg_since)
 - symbols for "ref": ${refs}, or an explicit ticker like "NSE:HDFCBANK-EQ".
 - percentages are plain numbers with unit "pct" (0.8% -> {"num":0.8,"unit":"pct"}); every other constant uses "abs".
 - "lags X by more than 0.8%" means ret(sym) - ret(X) <= -0.8. Keep the PM's magnitude; the sign follows the meaning.
@@ -74,14 +78,22 @@ Condition grammar (entry.condition and exit.condition):
 Indicators (the only functions allowed):
 ${inds}
 
+Moves "since 9:45" use chg_since(x, {"at":"09:45"}); "Nifty move − sector move" is a "-" of two values. abs(value) is the size of a value.
+Exit conditions may use at_entry(value) (that value when the trade was entered) and position_dir() (+1 long, -1 short); entries may not.
+"Shrinks to half of the entry gap" = {"op":">=","left":{"op":"*","left":GAP,"right":{"fn":"position_dir","args":[]}},"right":{"op":"*","left":{"op":"*","left":{"fn":"at_entry","args":[GAP]},"right":{"fn":"position_dir","args":[]}},"right":{"num":0.5,"unit":"abs"}}}.
+Long AND short in one rule: side "both"; entry.condition = the long entry, entry.short_condition = the short entry.
+Ranking ("if more than N qualify, take the biggest X"): entry.rank_by = X (higher first), and limits.max_open_positions = N.
+entry.record: named values to log at entry when the PM asks (e.g. {"nifty_move": ..., "sector_move": ...}).
+
 Exit fields: target_pct / stop_pct / trailing_stop_pct are % moves from entry (for options: % of premium paid or received); *_inr are rupee P&L per trade; time_stop_min = minutes after entry; hold_days for delivery swings; square_off = "HH:MM" intraday exit time.
 Size: lots for futures/options, qty (shares) for equities, max_risk_inr if the PM states a risk cap.
+"Risk ₹X per trade, quantity = X ÷ (entry − stop)" -> size.risk_per_trade_inr = X; "maximum ₹Y in one stock" -> size.max_position_inr = Y. slippage_pct if the PM states slippage (0.05% -> 0.05).
 Options legs (only if the text describes them and the picker did not): {"right":"CE"|"PE","action":"buy"|"sell","expiry":"current_week"|"next_week"|"current_month"|"next_month","strike":{"mode":"atm_offset"|"delta"|"premium"|"strike","value":n},"ratio":1}. "ATM" = atm_offset 0; "1 strike OTM call" = CE atm_offset 1; "1 strike OTM put" = PE atm_offset -1.
-Limits (only if stated): ${Object.keys(cfg.bot_defaults.limits).join(", ")}.
-side: "long" or "short" (one rule trades one direction; if the text asks for both, use null and ask). regimes: subset of bull, neutral, bear, volatile — only if the PM names them.
+Limits (only if stated): ${Object.keys(cfg.bot_defaults.limits).join(", ")}, max_open_positions, skip_results_day (true when the PM says no trades on results day).
+side: "long", "short", or "both" with a short_condition (a "both" without a separate short rule: use null and ask). regimes: subset of bull, neutral, bear, volatile — only if the PM names them.
 
 Return this object (all keys required; null when not stated):
-{"name","side","regimes","entry":{"condition","evaluate","timeframe"},"exit":{"target_pct","stop_pct","trailing_stop_pct","target_inr","stop_inr","time_stop_min","hold_days","square_off","condition"},"size":{"lots","qty","max_risk_inr"},"window":{"start","end"},"limits":{},"legs","product","future_expiry","questions":[]}
+{"name","side","regimes","entry":{"condition","short_condition","evaluate","timeframe","rank_by","record"},"exit":{"target_pct","stop_pct","trailing_stop_pct","target_inr","stop_inr","time_stop_min","hold_days","square_off","condition"},"size":{"lots","qty","max_risk_inr","risk_per_trade_inr","max_position_inr"},"slippage_pct","window":{"start","end"},"limits":{},"legs","product","future_expiry","questions":[]}
 
 Example — instrument: future on HDFCBANK. Text: "If a stock lags its sector index by more than 0.8% over 15 min, go long 1 lot. Target 0.6%, stop 0.4%, close after 20 min."
 {"name":"Laggard snapback","side":"long","regimes":null,"entry":{"condition":{"op":"<=","left":{"op":"-","left":{"fn":"ret","args":[{"ref":"sym"},{"tf":"15m"}]},"right":{"fn":"ret","args":[{"fn":"sector_index","args":[{"ref":"sym"}]},{"tf":"15m"}]}},"right":{"num":-0.8,"unit":"pct"}},"evaluate":"on_bar_close","timeframe":"1m"},"exit":{"target_pct":0.6,"stop_pct":0.4,"trailing_stop_pct":null,"target_inr":null,"stop_inr":null,"time_stop_min":20,"hold_days":null,"square_off":null,"condition":null},"size":{"lots":1,"qty":null,"max_risk_inr":null},"window":{"start":null,"end":null},"limits":{},"legs":null,"product":null,"future_expiry":null,"questions":[]}`;
@@ -91,7 +103,8 @@ export function userPrompt(picked: Picked, ruleText: string): string {
   const what = picked.type === "equity" ? `equity (${picked.product ?? "product not chosen"})`
     : picked.type === "future" ? `future (${picked.future_expiry ?? "expiry not chosen"})`
     : `option${picked.legs?.length ? ` with legs ${JSON.stringify(picked.legs)}` : " (legs from the text)"}`;
-  return `Instrument picked: ${what} on ${picked.exchange}, underlyings: ${picked.underlyings.join(", ")}.\nRule text: """${ruleText}"""`;
+  const on = picked.universe ? "every stock in the NSE F&O list (sym = each stock in turn)" : `underlyings: ${picked.underlyings.join(", ")}`;
+  return `Instrument picked: ${what} on ${picked.exchange}, ${on}.\nRule text: """${ruleText}"""`;
 }
 
 /** First balanced {...} block in the reply. */

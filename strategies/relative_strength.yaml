@@ -1,0 +1,118 @@
+# Paper bot from the PM's rules (Dec 2026). The engine runs `rule`; `rule_text` is the PM's own words.
+# Changing this file and pushing to main saves a new version (seed-strategies workflow).
+slug: relative_strength
+author: prasham.jain@deloreanpartners.com
+rule_text: |
+  COMMON RULES (both bots)
+
+  * Market: NSE cash, intraday only, long and short. Stocks in the NSE F&O list only.
+  * Paper capital: ₹10,00,000 per bot. Each bot keeps its own separate P&L and risk limits.
+  * Base time: 9:45 AM. At 9:45, record the last traded price of the Nifty 50, every F&O stock, and each stock's sector index (Nifty Bank, IT, Pharma, Auto, Metal, FMCG, Energy, Realty, and so on). These are the base prices.
+  * Check every 5 minutes from 9:45 onward, using the last traded price.
+  * Nifty move % = (Nifty now ÷ Nifty at 9:45 − 1) × 100
+  * Stock move % = (Stock now ÷ Stock at 9:45 − 1) × 100
+  * Sector move % = (Sector now ÷ Sector at 9:45 − 1) × 100
+  * Position size: risk ₹5,000 per trade (0.5% of capital). Quantity = ₹5,000 ÷ (entry price − stop price), rounded down. Maximum ₹3,00,000 in any one stock.
+  * Maximum 5 open positions per bot.
+  * No new entries after 2:00 PM. Close all positions at 3:15 PM, no exceptions.
+  * Daily loss limit: if a bot's P&L for the day reaches −₹15,000, it closes everything and stops trading until the next day.
+  * No trades in a stock on its results day.
+  * Costs: deduct brokerage, STT, exchange charges, GST and stamp duty from every trade, plus 0.05% slippage on each side.
+  * Log every trade: date, bot, stock, long or short, entry time, entry price, stop price, quantity, exit time, exit price, exit reason, P&L after costs, and the Nifty, sector and stock moves at entry.
+  * One trade per stock per day, per bot.
+
+  BOT 1: RELATIVE STRENGTH (momentum)
+  Idea: in a weak market, buy stocks in strong sectors that are beating their sector. In a strong market, short stocks in weak sectors that are lagging their sector.
+  Go LONG when all of these are true:
+
+  1. Nifty move is −0.3% or lower (market weak).
+  2. Sector move − Nifty move is +0.3% or more (sector beating market).
+  3. Stock move − Sector move is +0.5% or more (stock beating its sector).
+  4. Stock move is above 0 (stock actually up).
+
+  Go SHORT when all of these are true:
+
+  1. Nifty move is +0.3% or higher (market strong).
+  2. Sector move − Nifty move is −0.3% or lower (sector lagging market).
+  3. Stock move − Sector move is −0.5% or lower (stock lagging its sector).
+  4. Stock move is below 0 (stock actually down).
+
+  Ranking: if more than 5 stocks qualify, take the ones with the biggest gap between stock move and sector move.
+  Stop-loss: 1% from entry price.
+  Exit: stop-loss hit, or 3:15 PM, whichever comes first.
+rule:
+  schema_version: 1
+  name: Relative Strength
+  instrument: {type: equity, exchange: NSE, universe: fno_stocks, product: intraday}
+  side: both
+  regimes: [bull, neutral, bear, volatile]
+  entry:
+    evaluate: on_bar_close
+    timeframe: 5m
+    condition:
+      op: and
+      args:
+      - op: <=
+        left: &id001
+          fn: chg_since
+          args:
+          - {ref: nifty}
+          - {at: '09:45'}
+        right: {num: -0.3, unit: pct}
+      - op: '>='
+        left:
+          op: '-'
+          left: &id003
+            fn: chg_since
+            args:
+            - fn: sector_index
+              args:
+              - &id002 {ref: sym}
+            - {at: '09:45'}
+          right: *id001
+        right: {num: 0.3, unit: pct}
+      - op: '>='
+        left: &id005
+          op: '-'
+          left: &id004
+            fn: chg_since
+            args:
+            - *id002
+            - {at: '09:45'}
+          right: *id003
+        right: {num: 0.5, unit: pct}
+      - op: '>'
+        left: *id004
+        right: {num: 0, unit: pct}
+    short_condition:
+      op: and
+      args:
+      - op: '>='
+        left: *id001
+        right: {num: 0.3, unit: pct}
+      - op: <=
+        left:
+          op: '-'
+          left: *id003
+          right: *id001
+        right: {num: -0.3, unit: pct}
+      - op: <=
+        left: *id005
+        right: {num: -0.5, unit: pct}
+      - op: <
+        left: *id004
+        right: {num: 0, unit: pct}
+    rank_by:
+      fn: abs
+      args:
+      - *id005
+    record:
+      nifty_move: *id001
+      sector_move: *id003
+      stock_move: *id004
+  exit: {stop_pct: 1, square_off: '15:15'}
+  size: {capital_inr: 1000000, max_risk_inr: 5000, risk_per_trade_inr: 5000, max_position_inr: 300000}
+  limits: {daily_loss_inr: 15000, per_symbol_per_day: 1, max_open_positions: 5, skip_results_day: true}
+  window:
+    entries: ['09:45', '14:00']
+  slippage_pct: 0.05

@@ -53,7 +53,7 @@ class PaperBroker:
         fills = []
         for o in due:
             kind = "equity" if o.segment.startswith("equity") else o.segment
-            bps = self.slip[kind] / 10_000
+            bps = o.tag.get("slippage_bps", self.slip[kind]) / 10_000      # a bot may set its own slippage
             px = ltp * (1 + bps) if o.side == "buy" else ltp * (1 - bps)
             fills.append(Fill(o, ts, round(px, 4), charges(o.segment, o.exchange, o.side, px, o.qty, o.underlying, self.cost_cfg)))
         return fills

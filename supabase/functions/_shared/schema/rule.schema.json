@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "botdesk/rule.schema.json",
   "title": "Bot Desk rule (v1)",
-  "description": "What the engine runs. The PM's English text is stored beside it; the engine only ever runs this. Percentages are plain numbers (0.8 = 0.8%). stop_pct/target_pct are % moves from entry price; for options they are % of premium.",
+  "description": "What the engine runs. The PM's English text is stored beside it; the engine only ever runs this. Percentages are plain numbers (0.8 = 0.8%). stop_pct/target_pct are % moves from entry price; for options they are % of premium. A universe bot (instrument.universe) scans a whole list such as every F&O stock; side 'both' needs entry.short_condition.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "name", "instrument", "side", "regimes", "entry", "exit", "size", "limits", "window"],
@@ -17,8 +17,11 @@
       "required": ["condition", "evaluate", "timeframe"],
       "properties": {
         "condition": { "$ref": "#/$defs/cond" },
+        "short_condition": { "anyOf": [{ "$ref": "#/$defs/cond" }, { "type": "null" }], "description": "With side 'both': the short entry; 'condition' is then the long entry." },
         "evaluate": { "enum": ["on_bar_close", "on_tick"] },
-        "timeframe": { "$ref": "#/$defs/tfstr" }
+        "timeframe": { "$ref": "#/$defs/tfstr" },
+        "rank_by": { "anyOf": [{ "$ref": "#/$defs/value" }, { "type": "null" }], "description": "When more targets qualify than can be opened, the highest values go first." },
+        "record": { "type": "object", "additionalProperties": { "$ref": "#/$defs/value" }, "description": "Named values logged with every entry, e.g. nifty_move." }
       }
     },
     "exit": {
@@ -42,12 +45,15 @@
         "lots": { "type": "integer", "minimum": 1 },
         "qty": { "type": "integer", "minimum": 1 },
         "max_risk_inr": { "type": "number", "exclusiveMinimum": 0 },
+        "risk_per_trade_inr": { "type": "number", "exclusiveMinimum": 0, "description": "Equity: qty = this ÷ (entry − stop), rounded down." },
+        "max_position_inr": { "type": "number", "exclusiveMinimum": 0, "description": "Equity: cap on qty × price." },
         "capital_inr": { "type": "number", "exclusiveMinimum": 0, "description": "Capital set by the strategy's author; margin check is a % of it." }
       }
     },
     "limits": {
       "type": "object", "additionalProperties": false,
-      "required": ["max_open_lots", "per_symbol_per_day", "cooldown_after_stop_min", "max_trades_day", "daily_loss_inr", "consecutive_losses", "consecutive_loss_pause_min"],
+      "required": ["daily_loss_inr"],
+      "description": "A limit that is left out is not applied.",
       "properties": {
         "max_open_lots": { "type": "integer", "minimum": 1 },
         "per_symbol_per_day": { "type": "integer", "minimum": 1 },
@@ -55,13 +61,16 @@
         "max_trades_day": { "type": "integer", "minimum": 1 },
         "daily_loss_inr": { "type": "number", "exclusiveMinimum": 0 },
         "consecutive_losses": { "type": "integer", "minimum": 1 },
-        "consecutive_loss_pause_min": { "type": "integer", "minimum": 0 }
+        "consecutive_loss_pause_min": { "type": "integer", "minimum": 0 },
+        "max_open_positions": { "type": "integer", "minimum": 1 },
+        "skip_results_day": { "type": "boolean", "description": "No entry in a stock on its results day." }
       }
     },
     "window": {
       "type": "object", "additionalProperties": false, "required": ["entries"],
       "properties": { "entries": { "type": "array", "prefixItems": [{ "$ref": "#/$defs/hhmm" }, { "$ref": "#/$defs/hhmm" }], "minItems": 2, "maxItems": 2 } }
     },
+    "slippage_pct": { "type": ["number", "null"], "minimum": 0, "description": "Paper-fill slippage per side, % of price; overrides the desk default." },
     "defaults_applied": { "type": "array", "items": { "type": "string" }, "description": "Set by the builder, not the parser: fields filled from desk defaults." },
     "questions": { "type": "array", "items": { "type": "string" }, "description": "What the parser could not resolve from the text." }
   },
@@ -70,10 +79,11 @@
     "tfstr": { "type": "string", "pattern": "^([1-9][0-9]{0,2}m|[1-9]h|1d)$" },
     "instrument": {
       "type": "object", "additionalProperties": false,
-      "required": ["type", "exchange", "underlyings"],
+      "required": ["type", "exchange"],
       "properties": {
         "type": { "enum": ["equity", "future", "option"] },
         "exchange": { "enum": ["NSE", "BSE"] },
+        "universe": { "enum": ["fno_stocks"], "description": "Every stock in the NSE F&O list, instead of naming underlyings." },
         "underlyings": { "type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true,
                          "items": { "type": "string", "pattern": "^[A-Z0-9&_-]{1,30}$" } },
         "product": { "enum": ["intraday", "delivery"] },
@@ -83,7 +93,8 @@
       "allOf": [
         { "if": { "properties": { "type": { "const": "equity" } } }, "then": { "required": ["product"] } },
         { "if": { "properties": { "type": { "const": "future" } } }, "then": { "required": ["future_expiry"] } },
-        { "if": { "properties": { "type": { "const": "option" } } }, "then": { "required": ["legs"] } }
+        { "if": { "properties": { "type": { "const": "option" } } }, "then": { "required": ["legs"] } },
+        { "oneOf": [{ "required": ["underlyings"] }, { "required": ["universe"] }] }
       ]
     },
     "leg": {
@@ -126,7 +137,8 @@
         { "$ref": "#/$defs/value" },
         { "type": "object", "additionalProperties": false, "required": ["ref"], "properties": { "ref": { "type": "string", "minLength": 1 } } },
         { "type": "object", "additionalProperties": false, "required": ["tf"], "properties": { "tf": { "$ref": "#/$defs/tfstr" } } },
-        { "type": "object", "additionalProperties": false, "required": ["int"], "properties": { "int": { "type": "integer", "minimum": 1 } } }
+        { "type": "object", "additionalProperties": false, "required": ["int"], "properties": { "int": { "type": "integer", "minimum": 1 } } },
+        { "type": "object", "additionalProperties": false, "required": ["at"], "properties": { "at": { "$ref": "#/$defs/hhmm" } } }
       ]
     }
   }

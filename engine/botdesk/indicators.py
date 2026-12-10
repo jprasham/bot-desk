@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Callable
 
-from botdesk.market import Market, ist_day_start
+from botdesk.market import Market, hhmm_to_secs, ist_day_start
 
 # ----------------------------------------------------------------- option maths (Black-76 on spot/forward)
 SQ2 = math.sqrt(2.0)
@@ -78,6 +78,7 @@ class Indicators:
                  spot_of: Callable[[str], str | None], risk_free: float = 0.065, market_open_secs: int = 33300):
         self.m, self.now, self.sector_of, self.option_info, self.pcr_fn = market, now, sector_of, option_info, pcr
         self.spot_of, self.r, self.open_secs = spot_of, risk_free, market_open_secs
+        self._base: dict = {}                       # (symbol, day, HH:MM) -> price; fixed once the time has passed
 
     def call(self, name: str, args: list, shift: int = 0):
         fn = getattr(self, f"f_{name}", None)
@@ -279,3 +280,64 @@ class Indicators:
 
     def f_sector_index(self, s, shift=0):
         return self.sector_of(s)
+
+    # anchored / session ---------------------------------------------------------
+    def _price_at(self, s, at: str):
+        """Last traded price before HH:MM today: the close of the last bar that ended by then."""
+        day = ist_day_start(self.now())
+        anchor = day + hhmm_to_secs(at)
+        if self.now() < anchor:
+            return None
+        key = (s, day, at)
+        if key in self._base:
+            return self._base[key]
+        d = self.m.data.get(s)
+        if not d:
+            return None
+        px = next((b.c for b in reversed(d.minute) if day <= b.t and b.t + 60 <= anchor), None)
+        if px is None:                                   # joined after the anchor (e.g. the afternoon run): 5-min history
+            px = next((b.c for b in reversed(d.hist5) if day <= b.t and b.t + 300 <= anchor), None)
+        if px is not None:
+            self._base[key] = px
+        return px
+
+    def f_chg_since(self, s, at, shift=0):
+        base, now = self._price_at(s, at), self.f_ltp(s, shift)
+        return (now / base - 1) * 100 if base and now is not None else None
+
+    def f_rel_volume_session(self, s, n, shift=0):
+        """Volume from the open until now ÷ average volume over the same window on the last n trading days."""
+        d = self.m.data.get(s)
+        if shift or not d or d.last_cum_vol is None:     # cumulative day volume from the feed / quotes
+            return None
+        now = self.now()
+        day = ist_day_start(now)
+        upto = now - day                                 # seconds since midnight IST
+        by_day: dict[int, float] = {}
+        for b in d.hist5:
+            bd = ist_day_start(b.t)
+            if bd >= day:
+                continue
+            start = b.t - bd
+            if start + 300 <= upto:
+                by_day[bd] = by_day.get(bd, 0.0) + b.v
+            elif start < upto:                           # the bar that straddles "now": pro rata
+                by_day[bd] = by_day.get(bd, 0.0) + b.v * (upto - start) / 300
+            else:
+                by_day.setdefault(bd, 0.0)
+        days = sorted(by_day)[-n:]
+        if len(days) < n:
+            return None
+        avg = sum(by_day[k] for k in days) / n
+        return float(d.last_cum_vol) / avg if avg > 0 else None
+
+    def f_from_day_high(self, s, shift=0):
+        hi, px = self.f_day_high(s, shift), self.f_ltp(s, shift)
+        return (1 - px / hi) * 100 if hi and px is not None else None
+
+    def f_from_day_low(self, s, shift=0):
+        lo, px = self.f_day_low(s, shift), self.f_ltp(s, shift)
+        return (px / lo - 1) * 100 if lo and px is not None else None
+
+    def f_abs(self, v, shift=0):
+        return abs(v)

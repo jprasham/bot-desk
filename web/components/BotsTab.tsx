@@ -1,13 +1,15 @@
 "use client";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import type { Live } from "@/lib/live";
-import { exitSummary, hhmm, inr, instrumentSummary, render, tone } from "@/lib/rule";
+import { entryLines, exitSummary, hhmm, inr, instrumentSummary, sizeSummary, tone } from "@/lib/rule";
 import { desk, supabase } from "@/lib/supabase";
 import { botPnl } from "./DeskTab";
 import { Spark } from "./Spark";
 
 interface Fill { ts: string; symbol: string; side: string; qty: number; price: number; costs: { total: number }; exit_reason: string | null }
 interface Signal { ts: string; symbol: string; kind: string; approved: boolean; reject_check: string | null; reject_reason: string | null }
+interface Trade { session_day: string; symbol: string; side: string; qty: number; entry_ts: string; entry_price: number; stop_price: number | null;
+  exit_ts: string | null; exit_price: number | null; exit_reason: string | null; costs: number; net_pnl: number; record: Record<string, number> | null }
 interface Stage { from_stage: string | null; to_stage: string; reason: string; changed_at: string; changed_by_email: string | null }
 interface VersionRow { version: number; check_status: string; effective_from: string; created_at: string; rule_text: string; created_by_email: string | null }
 
@@ -20,6 +22,7 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
   const [sigs, setSigs] = useState<Signal[]>([]);
   const [stages, setStages] = useState<Stage[]>([]);
   const [versions, setVersions] = useState<VersionRow[]>([]);
+  const [trades, setTrades] = useState<Trade[]>([]);
   const [stage, setStage] = useState(s.stage);
   const [reason, setReason] = useState("");
   const [err, setErr] = useState<string | null>(null);
@@ -31,7 +34,9 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
       supabase.from("signals").select("ts,symbol,kind,approved,reject_check,reject_reason").eq("strategy_id", id).gte("ts", since).order("ts", { ascending: false }).limit(100),
       supabase.from("stage_changes").select("from_stage,to_stage,reason,changed_at,changed_by_email").eq("strategy_id", id).order("changed_at", { ascending: false }),
       supabase.from("strategy_versions").select("version,check_status,effective_from,created_at,rule_text,created_by_email").eq("strategy_id", id).order("version", { ascending: false }),
-    ]).then(([f, g, st, vs]) => {
+      supabase.from("trades").select("*").eq("strategy_id", id).order("entry_ts", { ascending: false }).limit(500),
+    ]).then(([f, g, st, vs, tr]) => {
+      setTrades((tr.data ?? []) as Trade[]);
       setFills((f.data ?? []) as Fill[]); setSigs((g.data ?? []) as Signal[]);
       setStages((st.data ?? []) as Stage[]); setVersions((vs.data ?? []) as VersionRow[]);
     });
@@ -58,9 +63,9 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
           <p style={{ marginTop: 0 }}>“{v?.rule_text}”</p>
           {r && <dl className="dl">
             <dt>Instrument</dt><dd>{instrumentSummary(r.instrument)}</dd>
-            <dt>Entry</dt><dd><span className="code">{render(r.entry.condition)}</span></dd>
+            {entryLines(r.entry, r.side).map(([k, x]) => <Fragment key={k}><dt>{k}</dt><dd><span className="code">{x}</span></dd></Fragment>)}
             <dt>Exit</dt><dd>{exitSummary(r.exit)}</dd>
-            <dt>Size</dt><dd>{r.size.lots ? `${r.size.lots} lot(s)` : `${r.size.qty} shares`} · max risk ₹{Number(r.size.max_risk_inr).toLocaleString("en-IN")}</dd>
+            <dt>Size</dt><dd>{sizeSummary(r.size, r.exit.stop_pct)}</dd>
             <dt>Capital</dt><dd>{r.size.capital_inr ? `₹${Number(r.size.capital_inr).toLocaleString("en-IN")}` : "not set"}</dd>
             <dt>Window · regimes</dt><dd>{r.window.entries.join("–")} · {r.regimes.join(", ")}</dd>
           </dl>}
@@ -87,6 +92,17 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
             <tr key={i}><td>{hhmm(f.ts)}</td><td>{f.symbol}</td><td>{f.side}</td><td>{f.qty}</td><td>{Number(f.price).toFixed(2)}</td>
               <td>₹{Number(f.costs.total).toFixed(2)}</td><td>{f.exit_reason ?? "entry"}</td></tr>)}</tbody></table>
       </div>
+      <div className="card">
+        <div className="row" style={{ justifyContent: "space-between" }}><h3 style={{ margin: 0 }}>Trade log</h3>
+          <button className="btn ghost" disabled={!trades.length} onClick={() => downloadCsv(s.name, trades)}>Download CSV</button></div>
+        <table><thead><tr><th>Date</th><th>Stock</th><th>Side</th><th>Entry</th><th>Stop</th><th>Qty</th><th>Exit</th><th>Reason</th><th>P&amp;L after costs</th><th>Moves at entry</th></tr></thead>
+          <tbody>{trades.length === 0 ? <tr><td colSpan={10} className="muted">No closed trades yet.</td></tr> : trades.slice(0, 100).map((t, i) =>
+            <tr key={i}><td>{t.session_day}</td><td>{t.symbol.replace(/^NSE:|-EQ$/g, "")}</td><td>{t.side}</td>
+              <td>{hhmm(t.entry_ts)} @ {Number(t.entry_price).toFixed(2)}</td><td>{t.stop_price != null ? Number(t.stop_price).toFixed(2) : "—"}</td><td>{t.qty}</td>
+              <td>{t.exit_ts ? `${hhmm(t.exit_ts)} @ ${Number(t.exit_price).toFixed(2)}` : "—"}</td><td>{t.exit_reason?.replace("_", " ")}</td>
+              <td className={tone(Number(t.net_pnl))}>{inr(Number(t.net_pnl))}</td>
+              <td className="muted" style={{ fontSize: 12 }}>{Object.entries(t.record ?? {}).map(([k, v]) => `${k.replace(/_/g, " ")} ${typeof v === "number" ? v.toFixed(2) : v}`).join(" · ")}</td></tr>)}</tbody></table>
+      </div>
       <div className="grid g2">
         <div className="card">
           <h3>Signals &amp; risk decisions</h3>
@@ -104,6 +120,20 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
       </div>
     </div>
   );
+}
+
+function downloadCsv(name: string, trades: Trade[]) {
+  const keys = [...new Set(trades.flatMap((t) => Object.keys(t.record ?? {})))];
+  const head = ["date", "bot", "stock", "side", "entry_time", "entry_price", "stop_price", "qty", "exit_time", "exit_price", "exit_reason", "costs", "pnl_after_costs", ...keys];
+  const ist = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", hour12: false }) : "");
+  const rows = trades.map((t) => [t.session_day, name, t.symbol, t.side, ist(t.entry_ts), t.entry_price, t.stop_price ?? "", t.qty, ist(t.exit_ts),
+    t.exit_price ?? "", t.exit_reason ?? "", t.costs, t.net_pnl, ...keys.map((k) => t.record?.[k] ?? "")]);
+  const csv = [head, ...rows].map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.download = `${name.replace(/\W+/g, "_")}_trades.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 
 export function BotsTab({ live, isPm, focus, setFocus }: { live: Live; isPm: boolean; focus: string | null; setFocus: (id: string | null) => void }) {

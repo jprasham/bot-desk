@@ -62,6 +62,8 @@ class DeskView:
     freeze_qty: dict = field(default_factory=dict)  # symbol -> max qty per order
     last_price: dict = field(default_factory=dict)
     margin_by_bot: dict = field(default_factory=dict)
+    open_groups_by_bot: dict = field(default_factory=dict)  # bot -> open trades (incl. entries not yet filled)
+    results_today: set | None = None                         # stocks with results today; None = calendar not loaded
 
 
 def check_entry(req: EntryRequest, rule: dict, bot: BotState, desk: DeskView, desk_cfg: dict, now: int) -> Decision:
@@ -75,6 +77,9 @@ def check_entry(req: EntryRequest, rule: dict, bot: BotState, desk: DeskView, de
     # 2 regime roster
     if c.get("regime") not in rule["regimes"]:
         return Decision(False, "regime", f"bot not on the {c.get('regime')} roster")
+    sides = desk_cfg["regimes"].get(c.get("regime"), {}).get("sides")
+    if sides and req.side not in sides:
+        return Decision(False, "regime", f"{req.side} entries are off in a {c.get('regime')} regime")
     # 3 direction
     d = c.get("direction", "both")
     if d != "both" and d != req.side:
@@ -87,15 +92,24 @@ def check_entry(req: EntryRequest, rule: dict, bot: BotState, desk: DeskView, de
         return Decision(False, "bot_limits", bot.status_reason or "bot paused")
     if bot.loss_today_inr >= lim["daily_loss_inr"]:
         return Decision(False, "bot_limits", "bot daily loss limit hit")
-    if bot.trades_today >= lim["max_trades_day"]:
+    # limits left out of the rule are not applied
+    if lim.get("max_trades_day") and bot.trades_today >= lim["max_trades_day"]:
         return Decision(False, "bot_limits", "max trades for the day")
-    if desk.open_lots_by_bot.get(req.strategy_id, 0) + req.lots > lim["max_open_lots"]:
+    if lim.get("max_open_positions") and desk.open_groups_by_bot.get(req.strategy_id, 0) >= lim["max_open_positions"]:
+        return Decision(False, "bot_limits", f"{lim['max_open_positions']} positions already open")
+    if req.instrument_type != "equity" and lim.get("max_open_lots") and \
+            desk.open_lots_by_bot.get(req.strategy_id, 0) + req.lots > lim["max_open_lots"]:
         return Decision(False, "bot_limits", "bot max open lots")
-    if bot.entries_by_symbol.get(req.underlying, 0) >= lim["per_symbol_per_day"]:
+    if lim.get("per_symbol_per_day") and bot.entries_by_symbol.get(req.underlying, 0) >= lim["per_symbol_per_day"]:
         return Decision(False, "bot_limits", f"already traded {req.underlying} today")
     last_stop = bot.last_stop_at.get(req.underlying)
-    if last_stop and now - last_stop < lim["cooldown_after_stop_min"] * 60:
+    if last_stop and lim.get("cooldown_after_stop_min") and now - last_stop < lim["cooldown_after_stop_min"] * 60:
         return Decision(False, "bot_limits", "cooling down after a stop")
+    if lim.get("skip_results_day"):
+        if desk.results_today is None:
+            return Decision(False, "bot_limits", "today's results calendar isn't loaded")
+        if req.underlying in desk.results_today:
+            return Decision(False, "bot_limits", f"{req.underlying} has results today")
     units = req.lots * req.lot_size
     risk = req.stop_inr if req.stop_inr else (req.price * req.stop_pct / 100 * units if req.stop_pct else None)
     if risk is not None and risk > rule["size"]["max_risk_inr"]:

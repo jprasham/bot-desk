@@ -1,5 +1,5 @@
 {
-  "_doc": "Single registry of everything a rule may reference. Read by the parser prompt, the clarity checks (TS) and the engine (Python). arg kinds: series | tf | int. return kinds: price | pct | ratio | volume | oi | count | series.",
+  "_doc": "Single registry of everything a rule may reference. Read by the parser prompt, the clarity checks (TS) and the engine (Python). arg kinds: series | tf | int | at (time of day HH:MM) | value (any value). return 'same' = the kind of its value argument; 'sign' = +1/-1, multiplies like a plain number. return kinds: price | pct | ratio | volume | oi | count | series.",
   "ltp":            { "args": ["series"],              "returns": "price",  "desc": "last traded price" },
   "open":           { "args": ["series", "tf"],        "returns": "price",  "desc": "open of the last completed bar of tf" },
   "high":           { "args": ["series", "tf"],        "returns": "price",  "desc": "high of the last completed bar of tf" },
@@ -27,5 +27,12 @@
   "iv":             { "args": ["series"],              "returns": "pct",    "desc": "implied volatility, % (options only)" },
   "delta":          { "args": ["series"],              "returns": "ratio",  "desc": "option delta (options only)" },
   "minutes_since_open": { "args": [],                  "returns": "count",  "desc": "minutes since 09:15" },
-  "sector_index":   { "args": ["series"],              "returns": "series", "desc": "the sector index the stock belongs to" }
+  "sector_index":   { "args": ["series"],              "returns": "series", "desc": "the sector index the stock belongs to" },
+  "chg_since":      { "args": ["series", "at"],        "returns": "pct",    "desc": "% change of the last traded price since HH:MM today (base = last price before that time)" },
+  "rel_volume_session": { "args": ["series", "int"],   "returns": "ratio",  "desc": "today's volume from the open until now / average volume over the same time window on the last n trading days" },
+  "from_day_high":  { "args": ["series"],              "returns": "pct",    "desc": "how far the last price is below today's high, % (0 at the high)" },
+  "from_day_low":   { "args": ["series"],              "returns": "pct",    "desc": "how far the last price is above today's low, % (0 at the low)" },
+  "abs":            { "args": ["value"],               "returns": "same",   "desc": "absolute value" },
+  "at_entry":       { "args": ["value"],               "returns": "same",   "desc": "exit conditions only: the value as it was when the trade was entered" },
+  "position_dir":   { "args": [],                      "returns": "sign",   "desc": "exit conditions only: +1 for a long trade, -1 for a short trade" }
 }

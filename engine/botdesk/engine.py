@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 from botdesk.broker import Fill, Order, PaperBroker
 from botdesk.contracts import Contract, Resolver
-from botdesk.evaluator import Evaluator
+from botdesk.evaluator import Evaluator, at_entry_nodes, value_key
 from botdesk.indicators import Indicators, bs_delta, implied_vol
 from botdesk.market import Market, hhmm_to_secs, ist_day_start
 from botdesk.risk import BotState, DeskView, EntryRequest, check_entry
@@ -60,6 +60,10 @@ class Bot:
     state: BotState = field(default_factory=BotState)
     targets: list[Target] = field(default_factory=list)
     realized: float = 0.0                    # today, net of costs
+    universe: bool = False                   # scans a whole list (instrument.universe)
+
+    def target(self, underlying: str) -> Target | None:
+        return next((t for t in self.targets if t.underlying == underlying), None)
 
 
 @dataclass
@@ -74,6 +78,9 @@ class Group:
     best_pnl_pct: float = 0.0
     exiting: str | None = None               # exit reason once exit orders are out
     signal_id: int | None = None
+    entry_values: dict = field(default_factory=dict)   # at_entry(...) values, frozen at the signal
+    record: dict = field(default_factory=dict)         # entry.record values for the trade log
+    costs: float = 0.0                                  # all fills, entry + exit
 
 
 class Engine:
@@ -107,6 +114,9 @@ class Engine:
         self.tick_log: list = []
         self.resolver: Resolver | None = None
         self.past = {"week": 0.0, "month": 0.0}
+        self.polled: set[str] = set()            # read by REST quotes on a timer (beyond the websocket limit)
+        self.results_today: set | None = None
+        self.last_qualified: dict = {}
 
     # ================================================================== setup
     def start(self, now: int) -> None:
@@ -115,15 +125,25 @@ class Engine:
         self.sector = self.store.load_sector_map()
         self.ban = self.store.load_ban_list(self.day)
         strategies = [s for s in self.store.load_strategies(self.day) if s["stage"] in ("paper", "live")]
-        names = sorted({u for s in strategies for u in s["rule"]["instrument"]["underlyings"]})
+        names = sorted({u for s in strategies for u in s["rule"]["instrument"].get("underlyings", [])})
         rows = self.store.load_instruments(names)
+        self.fno_stocks: list[str] = []
+        uni_types = {s["rule"]["instrument"]["type"] for s in strategies if s["rule"]["instrument"].get("universe") == "fno_stocks"}
+        if uni_types:
+            idx = set(self.cfg["fyers"]["index_underlyings"])
+            self.fno_stocks = [u for u in self.store.load_fno_underlyings(self.day) if u not in idx]
+            have = {r["symbol"] for r in rows}
+            rows += [r for r in self.store.load_instruments(self.fno_stocks, types=sorted(uni_types)) if r["symbol"] not in have]
+        if any(s["rule"]["limits"].get("skip_results_day") for s in strategies):
+            self.results_today = self.store.load_results_today(self.day)
         for r in rows:
             if r.get("expiry") and not r.get("expiry_ts"):
                 r["expiry_ts"] = int(datetime.fromisoformat(r["expiry"]).replace(hour=15, minute=30, tzinfo=IST_TZ).timestamp())
         self.resolver = Resolver(rows, self.cfg["fyers"]["index_underlyings"])
         states = self.store.load_bot_states(self.day)
         for s in strategies:
-            bot = Bot(s["strategy_id"], s["name"], s["version"], s["rule"], s["enabled"])
+            bot = Bot(s["strategy_id"], s["name"], s["version"], s["rule"], s["enabled"],
+                      universe=s["rule"]["instrument"].get("universe") == "fno_stocks")
             st = states.get(bot.id)
             if st:
                 bot.state = BotState(**{k: st[k] for k in BotState.__dataclass_fields__ if k in st})
@@ -138,13 +158,18 @@ class Engine:
         self._subscribe()
         self.event("system", f"{self.run} run started — {len(self.bots)} bot(s), {len(self.groups)} open trade(s) restored")
 
+    def reload(self, now: int) -> None:
+        """Re-read bots, positions and state from the store (after an earlier run hands over). Market data is kept."""
+        self.bots, self.groups, self.last_eval_state, self.last_qualified = {}, {}, {}, {}
+        self.start(now)
+
     def _week_month_start(self):
         d = datetime.fromisoformat(self.day)
         return (d - timedelta(days=d.weekday())).date().isoformat(), d.replace(day=1).date().isoformat()
 
     def _targets(self, bot: Bot) -> list[Target]:
         ins, out = bot.rule["instrument"], []
-        for u in ins["underlyings"]:
+        for u in (self.fno_stocks if bot.universe else ins["underlyings"]):
             spot = self.resolver.spot(u, ins["exchange"])
             if ins["type"] == "equity":
                 c = self.resolver.equity(u, ins["exchange"])
@@ -155,11 +180,16 @@ class Engine:
             else:
                 cs = []                                  # resolved once the spot has a price
             if ins["type"] != "option" and not cs:
-                self.event("warn", f"{bot.name}: no {ins['type']} contract for {u} today — skipped", bot.id, level="warn")
+                if not bot.universe:
+                    self.event("warn", f"{bot.name}: no {ins['type']} contract for {u} today — skipped", bot.id, level="warn")
                 continue
             for c in cs:
                 self.contract_info[c.symbol] = c
             out.append(Target(u, ins["exchange"], ins["type"], cs, spot))
+        if bot.universe:
+            no_sector = sum(1 for t in out if not self.sector.get(t.underlying))
+            self.event("system", f"{bot.name}: scanning {len(out)} F&O stocks"
+                       + (f"; {no_sector} have no sector index and can't qualify" if no_sector else ""), bot.id)
         return out
 
     def _future_expiry(self, u: str, ins: dict) -> str:
@@ -185,7 +215,9 @@ class Engine:
             g = self.groups.get(gid)
             if not g:
                 g = Group(gid, p["strategy_id"], det.get("underlying"), det.get("side", "long"), {},
-                          det.get("entry_ts", self.now), det.get("entry_day", self.day), det.get("best_pnl_pct", 0.0))
+                          det.get("entry_ts", self.now), det.get("entry_day", self.day), det.get("best_pnl_pct", 0.0),
+                          entry_values=det.get("entry_values") or {}, record=det.get("record") or {},
+                          costs=float(det.get("costs") or 0.0), signal_id=det.get("signal_id"))
                 self.groups[gid] = g
             g.legs[p["symbol"]] = {"qty": int(p["qty"]), "avg": float(p["avg_price"]), "segment": det.get("segment"),
                                    "exchange": det.get("exchange", "NSE"), "lot_size": det.get("lot_size", 1), "open": True}
@@ -193,11 +225,12 @@ class Engine:
                 self.contract_info[p["symbol"]] = Contract(**det["contract"])
 
     def _subscribe(self) -> None:
-        syms = set()
+        syms, polled = set(), set()
         for b in self.bots.values():
             for t in b.targets:
-                syms.add(t.spot)
-                syms.update(c.symbol for c in t.contracts)
+                # universe bots: the stocks are read by REST quotes; their sector indices stream
+                (polled if b.universe else syms).add(t.spot)
+                (polled if b.universe else syms).update(c.symbol for c in t.contracts)
                 sec = self.sector.get(t.underlying)
                 if sec:
                     syms.add(sec)
@@ -214,9 +247,12 @@ class Engine:
         syms.discard(None)
         limit = self.cfg["fyers"]["limits"][self.cfg["fyers"]["plan"]]["ws_symbols"]
         if len(syms) > limit:
-            self.event("warn", f"{len(syms)} symbols needed but the Fyers plan allows {limit}; extra symbols dropped", level="warn")
-            syms = set(sorted(syms)[:limit])
+            extra = sorted(syms)[limit:]
+            self.event("warn", f"{len(syms)} symbols needed but the Fyers plan streams {limit}; "
+                               f"{len(extra)} read by quotes every {self.cfg['session']['poll_seconds']}s instead", level="warn")
+            syms, polled = set(sorted(syms)[:limit]), polled | set(extra)
         self.subscribed = syms
+        self.polled = polled - syms
         if self.subscribe_fn:
             self.subscribe_fn(sorted(syms))
 
@@ -342,64 +378,127 @@ class Engine:
         self.closed_bars = []
         self.store.upsert_bars(rows)
         minute_end = now // 60 * 60
+        since_open = (minute_end - (ist_day_start(minute_end) + self.open_secs)) // 60
+        due = set()
         for b in self.bots.values():
             tf = b.rule["entry"]["timeframe"]
             n = 1440 if tf == "1d" else int(tf[:-1]) * (60 if tf.endswith("h") else 1)
-            since_open = (minute_end - (ist_day_start(minute_end) + self.open_secs)) // 60
-            if b.rule["entry"]["evaluate"] == "on_bar_close" and (n == 1 or (since_open > 0 and since_open % n == 0)):
-                for t in b.targets:
-                    self._try_entry(b, t)
+            if n == 1 or (since_open > 0 and since_open % n == 0):
+                due.add(b.id)
+        # exits first, so a slot freed this check can be refilled by the scan below
         for g in list(self.groups.values()):
             bot = self.bots.get(g.bot_id)
             cond = bot and bot.rule["exit"].get("condition")
-            if cond and not g.exiting:
-                t = next((t for t in bot.targets if t.underlying == g.underlying), None)
-                binding = {"sym": next(iter(g.legs)), "underlying": t.spot if t else None}
-                if self.ev.cond(cond, binding):
+            if cond and not g.exiting and bot.id in due and all(l["open"] for l in g.legs.values()):
+                if self.ev.cond(cond, self._binding(bot, g)):
                     self._exit_group(g, "rule")
+        for b in self.bots.values():
+            if b.id in due and b.rule["entry"]["evaluate"] == "on_bar_close":
+                self._scan(b)
+
+    def _binding(self, bot: Bot, g: Group) -> dict:
+        t = bot.target(g.underlying)
+        return {"sym": next(iter(g.legs)), "underlying": t.spot if t else None,
+                "_entry": g.entry_values, "_dir": 1 if g.side == "long" else -1}
 
     def _window_open(self, rule: dict) -> bool:
         a, b = rule["window"]["entries"]
         now = ist_hhmm(self.now)
         return a <= now < b
 
-    def _try_entry(self, bot: Bot, t: Target) -> None:
-        if not bot.enabled or bot.state.status == "off" or not self._in_market(self.now) or not self._window_open(bot.rule):
-            return
+    def _can_scan(self, bot: Bot) -> bool:
+        return bot.enabled and bot.state.status != "off" and self._in_market(self.now) and self._window_open(bot.rule)
+
+    def _signal(self, bot: Bot, t: Target) -> tuple[str, float | None] | None:
+        """Which side fires for this target now (None = nothing), and its rank value."""
+        lim = bot.rule["limits"]
         if any(g.bot_id == bot.id and g.underlying == t.underlying for g in self.groups.values()):
-            return
-        rule = bot.rule
+            return None
+        if lim.get("per_symbol_per_day") and bot.state.entries_by_symbol.get(t.underlying, 0) >= lim["per_symbol_per_day"]:
+            return None
         if t.type == "option":
             legs = self._resolve_legs(bot, t)
             if not legs:
-                return
+                return None
             t.contracts = legs
         if not t.contracts:
-            return
+            return None
+        e = bot.rule["entry"]
         binding = {"sym": t.sym, "underlying": t.spot}
-        missing: list = []
-        fired = self.ev.cond(rule["entry"]["condition"], binding, missing=missing)
+        if bot.rule["side"] == "both" and e.get("short_condition"):
+            long_ok = self.ev.cond(e["condition"], binding)
+            short_ok = self.ev.cond(e["short_condition"], binding)
+            if long_ok == short_ok:
+                return None
+            side = "long" if long_ok else "short"
+        elif self.ev.cond(e["condition"], binding):
+            side = bot.rule["side"]
+        else:
+            return None
+        rank = self.ev.value(e["rank_by"], binding, 0, []) if e.get("rank_by") else None
+        return side, rank
+
+    def _scan(self, bot: Bot) -> None:
+        if not self._can_scan(bot):
+            return
+        hits = []
+        for i, t in enumerate(bot.targets):
+            r = self._signal(bot, t)
+            if r:
+                hits.append((r[1] if r[1] is not None else float("-inf"), -i, t, r[0]))
+            else:
+                self.last_eval_state[(bot.id, t.underlying)] = None
+        hits.sort(key=lambda h: (h[0], h[1]), reverse=True)        # best rank first; ties keep list order
+        cap = bot.rule["limits"].get("max_open_positions")
+        opened = 0
+        for _, _, t, side in hits:
+            if cap and self._open_count(bot.id) >= cap:
+                break
+            opened += self._try_entry(bot, t, side)
+        if bot.universe:
+            names = tuple(t.underlying for _, _, t, _ in hits)
+            if names and names != self.last_qualified.get(bot.id):
+                shown = ", ".join(f"{t.underlying} {side}" for _, _, t, side in hits[:8]) + (" …" if len(hits) > 8 else "")
+                self.event("scan", f"{bot.name}: {len(hits)} qualified ({shown}); opened {opened}", bot.id)
+            self.last_qualified[bot.id] = names
+
+    def _open_count(self, bot_id: str) -> int:
+        return sum(1 for g in self.groups.values() if g.bot_id == bot_id and not g.exiting)
+
+    def _try_entry(self, bot: Bot, t: Target, side: str | None = None) -> int:
+        """Risk-gates one signal and opens it. Returns 1 if a trade was opened."""
+        if side is None:                                    # on_tick path
+            if not self._can_scan(bot):
+                return 0
+            r = self._signal(bot, t)
+            if not r:
+                self.last_eval_state[(bot.id, t.underlying)] = None
+                return 0
+            side = r[0]
+        rule = bot.rule
         key = (bot.id, t.underlying)
-        if not fired:
-            self.last_eval_state[key] = None
-            return
-        req = self._entry_request(bot, t)
+        req = self._entry_request(bot, t, side)
         if req is None:
-            return
+            return 0
         decision = check_entry(req, rule, bot.state, self._desk_view(), self.cfg, self.now)
         reason = None if decision.ok else f"{decision.check}:{decision.reason}"
-        if self.last_eval_state.get(key) == (reason or "ok"):
-            return                                          # same outcome as last bar: log once, not every minute
+        if not decision.ok and self.last_eval_state.get(key) == reason:
+            return 0                                        # same outcome as last check: log once, not every bar
         self.last_eval_state[key] = reason or "ok"
+        binding = {"sym": t.sym, "underlying": t.spot}
+        record = {k: self.ev.value(v, binding, 0, []) for k, v in (rule["entry"].get("record") or {}).items()}
+        record = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in record.items()}
         sig = {"ts": iso(self.now), "strategy_id": bot.id, "version": bot.version, "symbol": t.sym,
                "side": "buy" if req.side == "long" else "sell", "kind": "entry", "approved": decision.ok,
                "reject_check": decision.check, "reject_reason": decision.reason,
-               "context": {"underlying": t.underlying, "lots": req.lots, "price": req.price}}
+               "context": {"underlying": t.underlying, "lots": req.lots, "price": req.price, "record": record}}
         sig_id = self.store.insert_signal(sig)
         if not decision.ok:
             self.event("reject", f"{bot.name} {t.underlying}: {decision.reason}", bot.id, t.sym, data={"check": decision.check})
-            return
-        self._open_group(bot, t, req, sig_id)
+            return 0
+        frozen = {value_key(v): self.ev.value(v, binding, 0, []) for v in at_entry_nodes(rule["exit"].get("condition"))}
+        self._open_group(bot, t, req, sig_id, frozen, record)
+        return 1
 
     def _resolve_legs(self, bot: Bot, t: Target) -> list[Contract]:
         spot = self.ltp(t.spot)
@@ -426,7 +525,7 @@ class Engine:
         iv = implied_vol(premium, spot, float(row["strike"]), t, 0.065, row["option_right"])
         return bs_delta(spot, float(row["strike"]), t, iv, 0.065, row["option_right"]) if iv else None
 
-    def _entry_request(self, bot: Bot, t: Target) -> EntryRequest | None:
+    def _entry_request(self, bot: Bot, t: Target, side: str) -> EntryRequest | None:
         rule, ins = bot.rule, bot.rule["instrument"]
         mcfg = self.cfg["margin_estimate"]
         is_index = t.underlying in self.cfg["fyers"]["index_underlyings"]
@@ -434,8 +533,19 @@ class Engine:
         if spot_px is None:
             return None
         if t.type == "equity":
-            units, lot, lots = rule["size"]["qty"], 1, rule["size"]["qty"]
             px = self.ltp(t.sym)
+            if px is None:
+                return None
+            sz, stop = rule["size"], rule["exit"].get("stop_pct")
+            if sz.get("risk_per_trade_inr") and stop:
+                units = int(sz["risk_per_trade_inr"] // (px * stop / 100))
+                if sz.get("max_position_inr"):
+                    units = min(units, int(sz["max_position_inr"] // px))
+                if units < 1:
+                    return None
+            else:
+                units = sz["qty"]
+            lot, lots = 1, units
             pct = mcfg["equity_delivery_pct"] if ins.get("product") == "delivery" else mcfg["equity_intraday_pct"]
             notional = px * units
             margin = notional * pct / 100
@@ -458,7 +568,7 @@ class Engine:
                              if c.action == "sell" else p * units * c.ratio for p, c in zip(prems, t.contracts))
             if ref_px is None:
                 return None
-        return EntryRequest(strategy_id=bot.id, side=rule["side"], underlying=t.underlying, symbols=[c.symbol for c in t.contracts],
+        return EntryRequest(strategy_id=bot.id, side=side, underlying=t.underlying, symbols=[c.symbol for c in t.contracts],
                             lots=lots, lot_size=lot, price=ref_px, stop_pct=rule["exit"].get("stop_pct"),
                             stop_inr=rule["exit"].get("stop_inr"), notional=notional, margin=margin,
                             sector=self.sector.get(t.underlying), is_stock_fno=t.type != "equity" and not is_index,
@@ -469,8 +579,10 @@ class Engine:
             return "equity_delivery" if bot.rule["instrument"].get("product") == "delivery" else "equity_intraday"
         return c.type
 
-    def _open_group(self, bot: Bot, t: Target, req: EntryRequest, sig_id) -> None:
-        g = Group(f"g{self.day}-{next(_group_ids)}", bot.id, t.underlying, req.side, {}, self.now, self.day, signal_id=sig_id)
+    def _open_group(self, bot: Bot, t: Target, req: EntryRequest, sig_id, frozen: dict | None = None, record: dict | None = None) -> None:
+        g = Group(f"g{self.day}-{next(_group_ids)}", bot.id, t.underlying, req.side, {}, self.now, self.day, signal_id=sig_id,
+                  entry_values=frozen or {}, record=record or {})
+        slip = bot.rule.get("slippage_pct")
         for c in t.contracts:
             if c.type == "option":
                 buy = c.action == "buy"
@@ -479,14 +591,30 @@ class Engine:
             qty = int(round(req.lots * c.lot_size * c.ratio)) if c.type != "equity" else int(req.lots)
             g.legs[c.symbol] = {"qty": 0, "avg": 0.0, "segment": self._segment(bot, c), "exchange": c.exchange,
                                 "lot_size": c.lot_size, "open": False, "target_qty": qty if buy else -qty}
+            tag = {"strategy_id": bot.id, "group": g.id, "kind": "entry", "signal_id": sig_id}
+            if slip is not None:
+                tag["slippage_bps"] = slip * 100
             self.broker.submit(Order(c.symbol, "buy" if buy else "sell", qty, self._segment(bot, c), c.exchange, c.underlying,
-                                     self.now, {"strategy_id": bot.id, "group": g.id, "kind": "entry", "signal_id": sig_id}))
+                                     self.now, tag))
         self.groups[g.id] = g
+        self._stream(list(g.legs))
         bot.state.trades_today += 1
         bot.state.entries_by_symbol[t.underlying] = bot.state.entries_by_symbol.get(t.underlying, 0) + 1
         bot.state.status, bot.state.status_reason = "in_trade", None
         self._save_bot(bot)
-        self.event("entry", f"{bot.name} {t.underlying} entry signal — {req.lots} {'qty' if t.type == 'equity' else 'lot(s)'}", bot.id, t.sym)
+        self.event("entry", f"{bot.name} {t.underlying} {req.side} signal — {req.lots} {'qty' if t.type == 'equity' else 'lot(s)'}",
+                   bot.id, t.sym, data={"record": g.record} if g.record else None)
+
+    def _stream(self, symbols: list[str]) -> None:
+        """Move symbols with an open trade onto the websocket so stops see every tick (if the plan has room)."""
+        limit = self.cfg["fyers"]["limits"][self.cfg["fyers"]["plan"]]["ws_symbols"]
+        new = [x for x in symbols if x not in self.subscribed]
+        room = limit - len(self.subscribed)
+        if not new or room <= 0 or not self.subscribe_fn:
+            return
+        self.subscribed |= set(new[:room])
+        self.polled -= set(new[:room])
+        self.subscribe_fn(sorted(self.subscribed))
 
     # ================================================================== fills
     def _on_fill(self, f: Fill) -> None:
@@ -502,6 +630,7 @@ class Engine:
                                 "exit_reason": tag.get("exit_reason")})
         if not g:
             return
+        g.costs += cost
         leg = g.legs[o.symbol]
         if tag["kind"] == "entry":
             leg.update(qty=signed, avg=f.price, open=True)
@@ -513,7 +642,7 @@ class Engine:
         gross = (f.price - leg["avg"]) * leg["qty"]
         if bot:
             bot.realized += gross
-        leg.update(open=False, closed_gross=gross)
+        leg.update(open=False, closed_gross=gross, exit_price=f.price, exit_ts=f.ts)
         self.store.delete_position(g.bot_id, o.symbol)
         if all(not l["open"] for l in g.legs.values()):
             self._group_closed(g, bot)
@@ -523,13 +652,14 @@ class Engine:
         self.groups.pop(g.id, None)
         if not bot:
             return
+        self._log_trade(g, bot, gross)
         st = bot.state
         st.consecutive_losses = st.consecutive_losses + 1 if gross < 0 else 0
         if g.exiting == "stop":
             st.last_stop_at[g.underlying] = self.now
         lim = bot.rule["limits"]
-        if st.consecutive_losses >= lim["consecutive_losses"]:
-            st.paused_until = self.now + lim["consecutive_loss_pause_min"] * 60
+        if lim.get("consecutive_losses") and st.consecutive_losses >= lim["consecutive_losses"]:
+            st.paused_until = self.now + lim.get("consecutive_loss_pause_min", 0) * 60
             st.status, st.status_reason = "paused", f"{st.consecutive_losses} losses in a row — paused {lim['consecutive_loss_pause_min']} min"
             st.consecutive_losses = 0
             self.event("risk", f"{bot.name}: {st.status_reason}", bot.id, level="warn")
@@ -537,6 +667,19 @@ class Engine:
             st.status = "scanning"
         self._save_bot(bot)
         self.event("exit", f"{bot.name} {g.underlying} exit · {g.exiting}", bot.id, next(iter(g.legs)), pnl=round(gross, 2))
+
+    def _log_trade(self, g: Group, bot: Bot, gross: float) -> None:
+        """One row per closed trade (first leg = the traded instrument)."""
+        sym, leg = next(iter(g.legs.items()))
+        stop = bot.rule["exit"].get("stop_pct")
+        stop_px = round(leg["avg"] * (1 - stop / 100) if g.side == "long" else leg["avg"] * (1 + stop / 100), 2) if stop and leg["avg"] else None
+        self.store.insert_trade({
+            "strategy_id": bot.id, "version": bot.version, "session_day": g.entry_day, "bot_name": bot.name,
+            "symbol": sym, "underlying": g.underlying, "side": g.side, "qty": abs(leg["qty"]),
+            "entry_ts": iso(g.entry_ts), "entry_price": leg["avg"], "stop_price": stop_px,
+            "exit_ts": iso(leg.get("exit_ts") or self.now), "exit_price": leg.get("exit_price"), "exit_reason": g.exiting,
+            "gross_pnl": round(gross, 2), "costs": round(g.costs, 2), "net_pnl": round(gross - g.costs, 2),
+            "record": g.record or None, "signal_id": g.signal_id})
 
     def _save_position(self, g: Group, sym: str) -> None:
         leg, c = g.legs[sym], self.contract_info.get(sym)
@@ -550,7 +693,8 @@ class Engine:
             "updated_at": iso(self.now),
             "detail": {"group": g.id, "underlying": g.underlying, "side": g.side, "entry_ts": g.entry_ts, "entry_day": g.entry_day,
                        "segment": leg["segment"], "exchange": leg["exchange"], "lot_size": leg["lot_size"],
-                       "best_pnl_pct": g.best_pnl_pct, "contract": asdict(c) if c else None}})
+                       "best_pnl_pct": g.best_pnl_pct, "contract": asdict(c) if c else None,
+                       "entry_values": g.entry_values, "record": g.record, "costs": g.costs, "signal_id": g.signal_id}})
 
     # ================================================================== exits
     def _group_pnl(self, g: Group) -> tuple[float, float] | None:
@@ -751,7 +895,12 @@ class Engine:
         circuit = {s: (d.snap["lower_circuit"], d.snap["upper_circuit"]) for s, d in self.market.data.items()
                    if d.snap.get("lower_circuit") and d.snap.get("upper_circuit")}
         capital = sum(float(b.rule["size"].get("capital_inr") or 0) for b in self.bots.values() if b.enabled)
+        open_by_bot: dict = {}
+        for g in self.groups.values():
+            if not g.exiting:
+                open_by_bot[g.bot_id] = open_by_bot.get(g.bot_id, 0) + 1
         return DeskView(controls=self.controls, halted_reason=self.halted, capital=capital, margin_by_bot=by_bot,
+                        open_groups_by_bot=open_by_bot, results_today=self.results_today,
                         margin_used=margin, gross=gross, net=net, sector_gross=sector, lots_by_underlying=lots_u,
                         open_lots_by_bot={k: math.ceil(v) for k, v in lots_b.items()}, feed_ok=self.feed_ok, ban_list=self.ban,
                         ban_required=self.cfg["reference"]["ban_list_required"], circuit=circuit,

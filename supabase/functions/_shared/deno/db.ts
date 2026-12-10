@@ -48,7 +48,8 @@ export async function loadUniverse(admin: SupabaseClient, rule: Rule, indexUnder
   const loaded = !!loads?.length && loads.every((l) => l.ok);
 
   const names = rule.instrument?.underlyings ?? [];
-  const tickers = rule.entry?.condition ? refsIn(rule.entry.condition).filter((r) => r.includes(":")) : [];
+  const conds = [rule.entry?.condition, rule.entry?.short_condition, rule.exit?.condition].filter(Boolean);
+  const tickers = conds.flatMap((c) => refsIn(c!)).filter((r) => r.includes(":"));
   const rows: InstrumentRow[] = [];
   if (names.length) {
     const { data, error } = await admin.from("instruments")
@@ -62,6 +63,10 @@ export async function loadUniverse(admin: SupabaseClient, rule: Rule, indexUnder
     rows.push(...((data ?? []) as InstrumentRow[]));
   }
   const d: UniverseData = { loaded, rows, prices: {}, indexUnderlyings };
+  if (rule.instrument?.universe === "fno_stocks") {
+    const { data } = await admin.from("instruments").select("underlying").eq("type", "future").eq("exchange", "NSE").limit(5000);
+    d.fnoStocks = new Set((data ?? []).map((r) => r.underlying as string).filter((u) => !(u in indexUnderlyings))).size;
+  }
   const priceSymbols = [...new Set([...names.map((n) => spotSymbol(n, rule.instrument.exchange, d)), ...rows.filter((r) => r.type === "option").map((r) => r.symbol)])];
   for (let i = 0; i < priceSymbols.length; i += 500) {
     const { data } = await admin.from("last_prices").select("symbol, ltp").in("symbol", priceSymbols.slice(i, i + 500));

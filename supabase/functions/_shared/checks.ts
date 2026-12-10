@@ -2,7 +2,7 @@
 // Red = cannot be saved. Amber = filled from desk defaults or unverifiable; PM must confirm. Pass = clean.
 import { Ajv2020, type ErrorObject } from "ajv/dist/2020.js";
 import ruleSchema from "./schema/rule.schema.json" with { type: "json" };
-import { type Cond, fnsIn, INDICATORS, numbersIn, refsIn, typecheckCond, type TypeIssue } from "./expr.ts";
+import { type Cond, fnsIn, INDICATORS, kindOf, numbersIn, refsIn, typecheckCond, type TypeIssue, type Value } from "./expr.ts";
 
 export type Level = "red" | "amber";
 export interface Finding { level: Level; code: string; path: string; message: string }
@@ -12,14 +12,16 @@ export type InstrumentType = "equity" | "future" | "option";
 export interface Leg { right: "CE" | "PE"; action: "buy" | "sell"; expiry: string; strike: { mode: string; value: number }; ratio: number }
 export interface Rule {
   schema_version: 1; name: string;
-  instrument: { type: InstrumentType; exchange: "NSE" | "BSE"; underlyings: string[]; product?: "intraday" | "delivery"; future_expiry?: string; legs?: Leg[] };
+  instrument: { type: InstrumentType; exchange: "NSE" | "BSE"; underlyings?: string[]; universe?: "fno_stocks";
+                product?: "intraday" | "delivery"; future_expiry?: string; legs?: Leg[] };
   side: "long" | "short" | "both"; regimes: string[];
-  entry: { condition: Cond; evaluate: string; timeframe: string };
+  entry: { condition: Cond; short_condition?: Cond | null; evaluate: string; timeframe: string; rank_by?: Value | null; record?: Record<string, Value> };
   exit: { target_pct?: number | null; stop_pct?: number | null; trailing_stop_pct?: number | null; target_inr?: number | null;
           stop_inr?: number | null; time_stop_min?: number | null; hold_days?: number | null; square_off?: string | null; condition?: Cond | null };
-  size: { lots?: number; qty?: number; max_risk_inr: number; capital_inr?: number };
-  limits: Record<string, number>;
+  size: { lots?: number; qty?: number; max_risk_inr: number; capital_inr?: number; risk_per_trade_inr?: number; max_position_inr?: number };
+  limits: Record<string, number | boolean>;
   window: { entries: [string, string] };
+  slippage_pct?: number | null;
   defaults_applied?: string[]; questions?: string[];
 }
 
@@ -28,6 +30,8 @@ export interface Universe {
   underlying(name: string, type: InstrumentType, exchange: "NSE" | "BSE"): { exists: boolean; inBan?: boolean; lotSize?: number; price?: number } | null;
   tickerExists(ticker: string): boolean | null;
   optionPremium(underlying: string, exchange: "NSE" | "BSE", leg: Leg): number | null;
+  /** How many stocks are in today's NSE F&O list (null = not loaded). */
+  fnoStockCount(): number | null;
 }
 
 export interface DeskConfig {
@@ -68,22 +72,38 @@ export function checkRule(rule: Rule, ruleText: string, cfg: DeskConfig, uni: Un
 
   // 1 — entry is measurable.
   const refs = new Set(["sym", "underlying", ...Object.keys(cfg.fyers.index_symbols)]);
+  const isTicker = (s: string) => /^(NSE|BSE):[A-Z0-9&_-]+$/.test(s);
   const issues: TypeIssue[] = [];
-  typecheckCond(rule.entry.condition, "/entry/condition", { refs, isTicker: (s) => /^(NSE|BSE):[A-Z0-9&_-]+$/.test(s) }, issues);
+  const e = rule.entry;
+  const entryParts: [string, Cond][] = [["/entry/condition", e.condition]];
+  if (e.short_condition) entryParts.push(["/entry/short_condition", e.short_condition]);
+  for (const [path, c] of entryParts) typecheckCond(c, path, { refs, isTicker }, issues);
+  for (const [path, v] of [["/entry/rank_by", e.rank_by], ...Object.entries(e.record ?? {}).map(([k, v]) => [`/entry/record/${k}`, v])] as [string, Value | null | undefined][]) {
+    if (!v) continue;
+    const k = kindOf(v, path, { refs, isTicker }, issues);
+    if (k === "series") issues.push({ path, message: "rank / record a value, not a symbol" });
+  }
   for (const i of issues) red("entry_measurable", i.path, i.message);
 
-  const nums = numbersIn(rule.entry.condition);
-  for (const n of [...nums.constants, ...nums.ints]) {
-    if (!inText(n, typed)) red("entry_number_not_typed", "/entry/condition", `entry uses ${n}, which isn't in your text — state the number yourself`);
-  }
-  for (const tf of nums.tfs) {
-    const k = parseInt(tf, 10);
-    if (k > 1 && !inText(k, typed)) amber("entry_timeframe_inferred", "/entry/condition", `lookback ${tf} isn't in your text — confirm it`);
+  for (const [path, c] of [...entryParts, ...(e.rank_by ? [["/entry/rank_by", e.rank_by] as [string, Value]] : [])]) {
+    const nums = numbersIn(c);
+    for (const n of [...nums.constants, ...nums.ints]) {
+      if (!inText(n, typed)) red("entry_number_not_typed", path, `entry uses ${n}, which isn't in your text — state the number yourself`);
+    }
+    for (const tf of nums.tfs) {
+      const k = parseInt(tf, 10);
+      if (k > 1 && !inText(k, typed)) amber("entry_timeframe_inferred", path, `lookback ${tf} isn't in your text — confirm it`);
+    }
+    for (const at of nums.ats) {
+      const [h, m] = at.split(":").map(Number);
+      const said = new RegExp(`\\b0?${h}[:.]${String(m).padStart(2, "0")}\\b|\\b${h > 12 ? h - 12 : h}[:.]${String(m).padStart(2, "0")}\\b`).test(ruleText);
+      if (!said) red("entry_number_not_typed", path, `entry uses the time ${at}, which isn't in your text`);
+    }
   }
   const vague = cfg.parser.vague_words.filter((w) => new RegExp(`\\b${w}\\b`, "i").test(ruleText));
   if (vague.length) amber("vague_words", "/rule_text", `your text uses "${vague.join('", "')}" — check the rule says exactly what you mean`);
 
-  const fns = fnsIn(rule.entry.condition);
+  const fns = entryParts.flatMap(([, c]) => fnsIn(c));
   if (t !== "option" && fns.some((n) => n === "iv" || n === "delta")) red("entry_measurable", "/entry/condition", "iv/delta exist only for options");
   if (t === "equity" && fns.some((n) => n === "oi" || n === "oi_change_pct")) red("entry_measurable", "/entry/condition", "open interest exists only for futures and options");
 
@@ -96,8 +116,12 @@ export function checkRule(rule: Rule, ruleText: string, cfg: DeskConfig, uni: Un
   }
   if (x.condition) {
     const xi: TypeIssue[] = [];
-    typecheckCond(x.condition, "/exit/condition", { refs, isTicker: (s) => /^(NSE|BSE):[A-Z0-9&_-]+$/.test(s) }, xi);
+    typecheckCond(x.condition, "/exit/condition", { refs, isTicker, exit: true }, xi);
     for (const i of xi) red("exit_measurable", i.path, i.message);
+    const xn = numbersIn(x.condition);
+    for (const n of [...xn.constants, ...xn.ints]) {
+      if (!inText(n, typed)) red("exit_number_not_typed", "/exit/condition", `exit uses ${n}, which isn't in your text`);
+    }
   }
 
   // Product / holding rules.
@@ -110,13 +134,20 @@ export function checkRule(rule: Rule, ruleText: string, cfg: DeskConfig, uni: Un
   checkRisk(rule, uni, red, amber);
 
   // 4 — every symbol and benchmark is in today's universe.
-  for (const u of rule.instrument.underlyings) {
+  if (rule.instrument.universe) {
+    if (t === "option") red("universe_type", "/instrument/universe", "a universe bot trades stocks or stock futures, not options");
+    if (ex !== "NSE") red("universe_type", "/instrument/exchange", "the F&O list is NSE's");
+    const n = uni.fnoStockCount();
+    if (n === null) amber("universe_unverified", "/instrument/universe", "couldn't count today's F&O stocks — reference data not loaded");
+    else if (n === 0) red("not_in_universe", "/instrument/universe", "today's F&O list is empty");
+  }
+  for (const u of rule.instrument.underlyings ?? []) {
     const info = uni.underlying(u, t, ex);
     if (info === null) amber("universe_unverified", "/instrument/underlyings", `couldn't verify ${u} — reference data not loaded`);
     else if (!info.exists) red("not_in_universe", "/instrument/underlyings", `${u} has no ${t === "equity" ? "cash" : t} contract on ${ex}`);
     else if (info.inBan) amber("in_ban", "/instrument/underlyings", `${u} is in today's F&O ban list — it will be skipped while banned`);
   }
-  for (const r of new Set([...refsIn(rule.entry.condition), ...(x.condition ? refsIn(x.condition) : [])])) {
+  for (const r of new Set([...entryParts.flatMap(([, c]) => refsIn(c)), ...(x.condition ? refsIn(x.condition) : [])])) {
     if (refs.has(r)) continue;
     const ok = uni.tickerExists(r);
     if (ok === null) amber("universe_unverified", "/entry/condition", `couldn't verify ${r}`);
@@ -132,8 +163,10 @@ export function checkRule(rule: Rule, ruleText: string, cfg: DeskConfig, uni: Un
     if (toMin(w1) >= toMin(x.square_off)) red("window_after_square_off", "/window/entries", `entries close at ${w1}, not before square-off ${x.square_off}`);
     if (toMin(x.square_off) > close) red("square_off_hours", "/exit/square_off", "square-off is after market close");
   }
-  if (rule.side === "both")
-    red("side_both", "/side", "one rule trades one direction — save a long bot and a short bot instead of 'both'");
+  if (rule.side === "both" && !e.short_condition)
+    red("side_both", "/side", "for 'both', give the long and the short entry conditions separately");
+  if (rule.side !== "both" && e.short_condition)
+    red("side_both", "/entry/short_condition", "a short entry condition needs side 'both'");
   for (const reg of rule.regimes) {
     const sides = cfg.regimes[reg]?.sides ?? [];
     const ok = rule.side === "both" ? sides.length > 0 : sides.includes(rule.side);
@@ -157,7 +190,18 @@ export function checkRule(rule: Rule, ruleText: string, cfg: DeskConfig, uni: Un
   }
   if (t === "equity" && rule.size.lots) red("equity_lots", "/size", "cash equities are sized in quantity (qty), not lots");
   if (t !== "equity" && rule.size.qty) red("fno_qty", "/size", "F&O is sized in lots");
-  if (!rule.size.lots && !rule.size.qty) red("no_size", "/size", "no position size");
+  const sz = rule.size;
+  if (sz.risk_per_trade_inr || sz.max_position_inr) {
+    if (t !== "equity") red("risk_sizing", "/size", "risk-based quantity is for cash equities; F&O is sized in lots");
+    if (!x.stop_pct) red("risk_sizing", "/exit/stop_pct", "risk-based quantity needs a % stop to size against");
+    if (sz.risk_per_trade_inr && sz.risk_per_trade_inr > sz.max_risk_inr)
+      red("risk_cap", "/size/risk_per_trade_inr", `risk per trade ₹${sz.risk_per_trade_inr} is above max risk ₹${sz.max_risk_inr}`);
+    for (const k of ["risk_per_trade_inr", "max_position_inr"] as const) {
+      const v = sz[k];
+      if (v != null && !inText(v, typed)) red("size_number_not_typed", `/size/${k}`, `${k} = ${v} isn't in your text`);
+    }
+  }
+  if (!sz.lots && !sz.qty && !sz.risk_per_trade_inr) red("no_size", "/size", "no position size");
   if (!rule.size.capital_inr) red("no_capital", "/size/capital_inr", "set the capital for this strategy");
 
   // 6 — anything filled from desk defaults is amber.
@@ -166,6 +210,8 @@ export function checkRule(rule: Rule, ruleText: string, cfg: DeskConfig, uni: Un
     "size.lots": "size (lots)", "regimes": "regimes", "side": "side", "entry.evaluate": "when to check the entry",
     "entry.timeframe": "bar timeframe", "instrument.product": "product", "instrument.future_expiry": "contract month",
   };
+  if (rule.slippage_pct != null && !inText(rule.slippage_pct, typed))
+    red("slippage_not_typed", "/slippage_pct", `slippage ${rule.slippage_pct}% isn't in your text`);
   const limitDefaults = [...defaults].filter((d) => d.startsWith("limits."));
   for (const d of defaults) {
     if (d.startsWith("limits.")) continue;
@@ -187,8 +233,9 @@ function checkRisk(rule: Rule, uni: Universe, red: (c: string, p: string, m: str
     return;
   }
   if (!x.stop_pct) { amber("risk_unverified", "/size/max_risk_inr", "no price stop — risk per trade is bounded only by the time stop"); return; }
+  if (size.risk_per_trade_inr) return;            // quantity is derived from the stop, so stop × size = risk per trade by construction
   const over: string[] = [], unknown: string[] = [];
-  for (const u of ins.underlyings) {
+  for (const u of ins.underlyings ?? []) {
     const info = uni.underlying(u, ins.type, ins.exchange);
     if (info === null) { unknown.push(u); continue; }
     if (!info.exists) continue; // reported by the universe check

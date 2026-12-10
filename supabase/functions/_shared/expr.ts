@@ -3,31 +3,35 @@
 import indicatorsJson from "./schema/indicators.json" with { type: "json" };
 
 export type Kind = "price" | "pct" | "ratio" | "volume" | "oi" | "count" | "series";
-export type ArgKind = "series" | "tf" | "int";
+export type ArgKind = "series" | "tf" | "int" | "at" | "value";
 
 export type Num = { num: number; unit: "pct" | "abs" };
 export type Fn = { fn: string; args: Arg[] };
 export type Arith = { op: "+" | "-" | "*" | "/"; left: Value; right: Value };
 export type Value = Num | Fn | Arith;
-export type Arg = Value | { ref: string } | { tf: string } | { int: number };
+export type Arg = Value | { ref: string } | { tf: string } | { int: number } | { at: string };
 export type Cond =
   | { op: "and" | "or"; args: Cond[] }
   | { op: "not"; arg: Cond }
   | { op: "<" | "<=" | ">" | ">=" | "crosses_above" | "crosses_below"; left: Value; right: Value };
 
-export interface Indicator { args: ArgKind[]; returns: Kind; desc: string }
+export interface Indicator { args: ArgKind[]; returns: Kind | "same" | "sign"; desc: string }
 export const INDICATORS: Record<string, Indicator> = Object.fromEntries(
   Object.entries(indicatorsJson as Record<string, unknown>).filter(([k]) => !k.startsWith("_")),
 ) as Record<string, Indicator>;
 
 export interface TypeIssue { path: string; message: string }
-export interface WalkCtx { refs: Set<string>; isTicker: (s: string) => boolean }
+export interface WalkCtx { refs: Set<string>; isTicker: (s: string) => boolean; exit?: boolean }
+
+/** Functions that only mean something once a trade is open. */
+export const EXIT_ONLY = new Set(["at_entry", "position_dir"]);
 
 const isNum = (v: unknown): v is Num => typeof v === "object" && v !== null && "num" in v;
 const isFn = (v: unknown): v is Fn => typeof v === "object" && v !== null && "fn" in v;
 const isRef = (v: unknown): v is { ref: string } => typeof v === "object" && v !== null && "ref" in v;
 const isTf = (v: unknown): v is { tf: string } => typeof v === "object" && v !== null && "tf" in v;
 const isInt = (v: unknown): v is { int: number } => typeof v === "object" && v !== null && "int" in v;
+const isAt = (v: unknown): v is { at: string } => typeof v === "object" && v !== null && "at" in v;
 
 const ABS_KINDS: Kind[] = ["price", "ratio", "volume", "oi", "count"];
 
@@ -37,11 +41,18 @@ export function kindOf(v: Value, path: string, ctx: WalkCtx, issues: TypeIssue[]
   if (isFn(v)) {
     const ind = INDICATORS[v.fn];
     if (!ind) { issues.push({ path, message: `"${v.fn}" is not a known indicator` }); return null; }
+    if (EXIT_ONLY.has(v.fn) && !ctx.exit) issues.push({ path, message: `${v.fn} works only in an exit condition` });
     if (v.args.length !== ind.args.length) {
       issues.push({ path, message: `${v.fn} takes ${ind.args.length} argument(s) (${ind.args.join(", ")}), got ${v.args.length}` });
-      return ind.returns;
+      return ind.returns === "same" || ind.returns === "sign" ? null : ind.returns;
     }
     v.args.forEach((a, i) => checkArg(a, ind.args[i], `${path}.args[${i}]`, v.fn, ctx, issues));
+    if (ind.returns === "sign") return "num_abs";            // +1 / -1: scales like a plain number
+    if (ind.returns === "same") {
+      const inner = v.args[0];
+      return isNum(inner) || isFn(inner) || (typeof inner === "object" && inner !== null && "op" in inner)
+        ? kindOf(inner as Value, `${path}.args[0]`, { ...ctx }, []) : null;
+    }
     return ind.returns;
   }
   const l = kindOf(v.left, `${path}.left`, ctx, issues);
@@ -53,6 +64,12 @@ export function kindOf(v: Value, path: string, ctx: WalkCtx, issues: TypeIssue[]
 function checkArg(a: Arg, want: ArgKind, path: string, fn: string, ctx: WalkCtx, issues: TypeIssue[]) {
   if (want === "tf") { if (!isTf(a)) issues.push({ path, message: `${fn}: expected a timeframe like 15m` }); return; }
   if (want === "int") { if (!isInt(a)) issues.push({ path, message: `${fn}: expected a whole number` }); return; }
+  if (want === "at") { if (!isAt(a)) issues.push({ path, message: `${fn}: expected a time of day like 09:45` }); return; }
+  if (want === "value") {
+    if (isRef(a) || isTf(a) || isInt(a) || isAt(a)) issues.push({ path, message: `${fn}: expected a value` });
+    else kindOf(a as Value, path, ctx, issues);
+    return;
+  }
   // series
   if (isRef(a)) {
     if (!ctx.refs.has(a.ref) && !ctx.isTicker(a.ref)) issues.push({ path, message: `"${a.ref}" is not a known symbol or reference` });
@@ -101,11 +118,12 @@ export function typecheckCond(c: Cond, path: string, ctx: WalkCtx, issues: TypeI
 }
 
 /** Every number the condition depends on, by role. */
-export function numbersIn(c: Cond | Value | Arg, out = { constants: [] as number[], ints: [] as number[], tfs: [] as string[] }) {
+export function numbersIn(c: Cond | Value | Arg, out = { constants: [] as number[], ints: [] as number[], tfs: [] as string[], ats: [] as string[] }) {
   const o = c as Record<string, unknown>;
   if (isNum(c)) out.constants.push(c.num);
   else if (isInt(c)) out.ints.push(c.int);
   else if (isTf(c)) out.tfs.push(c.tf);
+  else if (isAt(c)) out.ats.push(c.at);
   else if (isFn(c)) c.args.forEach((a) => numbersIn(a, out));
   else if (Array.isArray(o.args)) (o.args as Cond[]).forEach((a) => numbersIn(a, out));
   else if (o.arg) numbersIn(o.arg as Cond, out);
@@ -139,6 +157,7 @@ export function render(c: Cond | Value | Arg): string {
   if (isRef(c)) return c.ref;
   if (isTf(c)) return c.tf;
   if (isInt(c)) return String(c.int);
+  if (isAt(c)) return c.at;
   if (isFn(c)) return `${c.fn}(${c.args.map(render).join(", ")})`;
   const o = c as Record<string, unknown>;
   if (o.op === "and" || o.op === "or") return (o.args as Cond[]).map((a) => {
