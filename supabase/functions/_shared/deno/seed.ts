@@ -17,7 +17,12 @@ const cfg = YAML.parse(await Deno.readTextFile(new URL("config/desk.yaml", root)
 const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 if (!key) throw new Error("SUPABASE_SERVICE_ROLE_KEY is not set");
 const admin = createClient(cfg.supabase.url, key, { auth: { persistSession: false } });
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+// Postgres jsonb reorders object keys, so compare with keys sorted.
+const canon = (v: unknown): unknown =>
+  Array.isArray(v) ? v.map(canon)
+  : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, canon((v as Record<string, unknown>)[k])]))
+  : v;
+const same = (a: unknown, b: unknown) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
 
 let failed = 0;
 const dir = new URL("strategies/", root);
