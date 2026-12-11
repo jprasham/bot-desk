@@ -109,7 +109,7 @@ desk_limits:
   daily_loss_cap_inr: 100000                       # start: flatten all, all bots off
   margin_used_max_pct_of_capital: 50              # of each bot's capital, and of the desk total
   max_lots_per_symbol_all_bots: 2
-  sector_max_pct_of_gross: 40                      # spec: banks <= 40% of gross
+  sector_max_pct_of_gross: null                    # off (PM, Dec 11): the spec's 40% blocked every 2nd equal-sized trade
   weekly_drawdown_inr: null                        # [set]
   monthly_drawdown_inr: null                       # [set]
 

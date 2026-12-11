@@ -65,7 +65,7 @@ export function RiskTab({ live }: { live: Live }) {
             <dt>Bad-price filter</dt><dd>{Object.entries(desk.session.bad_tick_filter_pct as Record<string, number>).map(([k, v]) => `${k} ${v}%`).join(" · ")}</dd>
             <dt>Futures roll</dt><dd>next month’s contract {desk.instruments.future.roll_days_before_expiry} trading days before expiry</dd>
             <dt>Per-stock lots</dt><dd>≤ {dl.max_lots_per_symbol_all_bots} lots across bots</dd>
-            <dt>Sector cap</dt><dd>≤ {dl.sector_max_pct_of_gross}% of gross</dd>
+            <dt>Sector cap</dt><dd>{dl.sector_max_pct_of_gross ? `≤ ${dl.sector_max_pct_of_gross}% of gross` : "none"}</dd>
             <dt>PM controls</dt><dd>{c ? `${c.trade_today ? "trading" : "stood down"} · ${c.regime} · ${c.direction} · max ${c.max_lots} lot(s)` : "—"}</dd>
           </dl>
         </div>
