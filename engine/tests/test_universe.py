@@ -97,6 +97,8 @@ def test_relative_strength_ranks_sizes_records_and_caps_at_five():
     # 0.05% slippage against us on the fill
     assert abs(f["price"] / 1021 - 1.0005) < 1e-6
     assert any(x["kind"] == "scan" and "7 qualified" in x["message"] for x in s.events)
+    summary = next(x["message"] for x in s.events if "stocks with full data" in x["message"])
+    assert summary == "relative_strength 09:45: 0 qualified, 0 opened, 8/8 stocks with full data · nifty move +0.00"
 
 
 def test_relative_strength_square_off_logs_trades_with_moves():

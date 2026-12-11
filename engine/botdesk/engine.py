@@ -117,6 +117,7 @@ class Engine:
         self.polled: set[str] = set()            # read by REST quotes on a timer (beyond the websocket limit)
         self.results_today: set | None = None
         self.last_qualified: dict = {}
+        self.last_summary: dict = {}
 
     # ================================================================== setup
     def start(self, now: int) -> None:
@@ -456,12 +457,33 @@ class Engine:
             if cap and self._open_count(bot.id) >= cap:
                 break
             opened += self._try_entry(bot, t, side)
+        self._scan_summary(bot, len(hits), opened)
         if bot.universe:
             names = tuple(t.underlying for _, _, t, _ in hits)
             if names and names != self.last_qualified.get(bot.id):
                 shown = ", ".join(f"{t.underlying} {side}" for _, _, t, side in hits[:8]) + (" …" if len(hits) > 8 else "")
                 self.event("scan", f"{bot.name}: {len(hits)} qualified ({shown}); opened {opened}", bot.id)
             self.last_qualified[bot.id] = names
+
+    def _scan_summary(self, bot: Bot, qualified: int, opened: int) -> None:
+        """Every engine.scan_summary_minutes: proof of life for a bot that finds nothing — how many targets had
+        all the values it logs at entry, how many qualified, and the shared market values (e.g. the Nifty move)."""
+        every = self.cfg["engine"]["scan_summary_minutes"] * 60
+        if self.now - self.last_summary.get(bot.id, 0) < every:
+            return
+        self.last_summary[bot.id] = self.now
+        rec = bot.rule["entry"].get("record") or {}
+        complete, shared = 0, {}
+        for t in bot.targets:
+            b = {"sym": t.sym, "underlying": t.spot}
+            vals = {k: self.ev.value(v, b, 0, []) for k, v in rec.items()}
+            complete += all(v is not None for v in vals.values())
+            for k, v in vals.items():                       # values that read no per-stock ref, e.g. nifty_move
+                if v is not None and "sym" not in str(rec[k]) and k not in shared:
+                    shared[k] = v
+        extra = "".join(f" · {k.replace('_', ' ')} {v:+.2f}" for k, v in shared.items())
+        self.event("scan", f"{bot.name} {ist_hhmm(self.now)}: {qualified} qualified, {opened} opened, "
+                           f"{complete}/{len(bot.targets)} stocks with full data{extra}", bot.id)
 
     def _open_count(self, bot_id: str) -> int:
         return sum(1 for g in self.groups.values() if g.bot_id == bot_id and not g.exiting)

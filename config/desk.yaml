@@ -242,6 +242,7 @@ feed_fields:
 
 engine:
   run_stale_seconds: 600      # a run with no heartbeat this long is taken over by the next trigger
+  scan_summary_minutes: 30    # a 'scan' line per bot in the Risk log this often (proof of life when nothing qualifies)
   max_wait_minutes: 40        # a trigger further than this from its session's start exits instead of holding the queue
   history_days_1m: 5
   history_days_5m: 40         # calendar days of 5-min bars for symbols a rel_volume_session / chg_since rule reads
