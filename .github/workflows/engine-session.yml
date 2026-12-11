@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       run:
-        description: am or pm
+        description: am, pm or auto
         required: true
         default: am
       no_wait:
@@ -50,14 +50,11 @@ jobs:
         id: which
         env:
           EVENT: ${{ github.event_name }}
-          SCHEDULE: ${{ github.event.schedule }}
           INPUT_RUN: ${{ inputs.run }}
         run: |
+          # Schedules can fire hours late (Dec 11: yesterday's pm cron at 05:51 IST), so they pick the session by the clock.
           if [ "$EVENT" = "workflow_dispatch" ]; then echo "run=$INPUT_RUN" >> "$GITHUB_OUTPUT";
-          else
-            hour=$(echo "$SCHEDULE" | awk '{print $2}')
-            if [ "$hour" -lt 6 ]; then echo "run=am" >> "$GITHUB_OUTPUT"; else echo "run=pm" >> "$GITHUB_OUTPUT"; fi
-          fi
+          else echo "run=auto" >> "$GITHUB_OUTPUT"; fi
       - name: Session
         env:
           FYERS_CLIENT_ID: ${{ secrets.FYERS_CLIENT_ID }}

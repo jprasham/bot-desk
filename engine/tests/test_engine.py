@@ -268,3 +268,16 @@ def test_bar_volume_written_as_whole_numbers():
     from botdesk.engine import _whole
     assert _whole(10278.0) == 10278 and isinstance(_whole(10278.0), int)
     assert _whole(None) is None and _whole("5.0") == 5
+
+
+def test_clock_based_trigger_never_holds_the_queue_for_a_later_session():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from session import at, pick_run
+    c, d, w = cfg(), "2026-12-11", 40 * 60
+    assert pick_run(c, d, at(d, "05:51"), w) is None          # yesterday's pm cron firing at dawn: exits
+    assert pick_run(c, d, at(d, "08:23"), w) == "am"
+    assert pick_run(c, d, at(d, "11:35"), w) == "am"          # late am backup mid-morning: still am
+    assert pick_run(c, d, at(d, "12:07"), w) == "am"          # am still trading; pm comes from its own trigger
+    assert pick_run(c, d, at(d, "12:17"), w) == "pm"          # both windows open: the later session
+    assert pick_run(c, d, at(d, "12:53"), w) == "pm"
+    assert pick_run(c, d, at(d, "15:50"), w) is None

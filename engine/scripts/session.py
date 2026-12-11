@@ -152,9 +152,21 @@ def upload_ticks(cfg: dict, key: str, day: str, run: str, ticks: list) -> None:
     log(f"ticks upload {len(ticks)} rows: HTTP {r.status_code}")
 
 
+def pick_run(cfg: dict, day: str, now: float, max_wait: float) -> str | None:
+    """The session a clock-based trigger should run: one already in its window (the later-started if two overlap),
+    else the next one starting within max_wait, else None."""
+    runs = [r for r in cfg["session"]["runs"] if now < at(day, r["stop_ist"])]
+    started = [r for r in runs if at(day, r["start_ist"]) <= now]
+    if started:
+        return max(started, key=lambda r: at(day, r["start_ist"]))["name"]
+    soon = [r for r in runs if at(day, r["start_ist"]) - now <= max_wait]
+    return min(soon, key=lambda r: at(day, r["start_ist"]))["name"] if soon else None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run", required=True, choices=["am", "pm"])
+    ap.add_argument("--run", required=True, choices=["am", "pm", "auto"],
+                    help="auto = the session due now by the clock (scheduled triggers, which GitHub can fire hours late)")
     ap.add_argument("--no-wait", action="store_true", help="start now instead of at the configured time")
     args = ap.parse_args()
 
@@ -175,10 +187,22 @@ def main() -> int:
         log("weekend — nothing to do")
         return 0
 
+    max_wait = cfg["engine"]["max_wait_minutes"] * 60
+    if args.run == "auto":
+        args.run = pick_run(cfg, day, time.time(), max_wait)
+        if args.run is None:
+            log(f"no session starts within {cfg['engine']['max_wait_minutes']} min — this trigger exits (late or early schedule)")
+            return 0
+        log(f"scheduled trigger -> {args.run} run")
     run_cfg = next(r for r in cfg["session"]["runs"] if r["name"] == args.run)
     start, stop = at(day, run_cfg["start_ist"]), at(day, run_cfg["stop_ist"])
     if time.time() >= stop:
         log(f"{args.run} run window already over ({run_cfg['stop_ist']} IST) — nothing to do")
+        return 0
+    if not args.no_wait and start - time.time() > max_wait:
+        # Waiting would hold the one-at-a-time queue and block the session before this one.
+        log(f"{args.run} run starts at {run_cfg['start_ist']} IST, over {cfg['engine']['max_wait_minutes']} min away — "
+            f"this trigger exits; the dispatch/backup triggers near the start will run it")
         return 0
     if not args.no_wait and time.time() < start:
         log(f"waiting until {run_cfg['start_ist']} IST")
