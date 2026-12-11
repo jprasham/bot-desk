@@ -97,6 +97,21 @@ def test_relative_strength_ranks_sizes_records_and_caps_at_five():
     # 0.05% slippage against us on the fill
     assert abs(f["price"] / 1021 - 1.0005) < 1e-6
     assert any(x["kind"] == "scan" and "7 qualified" in x["message"] for x in s.events)
+
+
+def test_each_five_minute_check_runs_once_despite_late_polled_quotes():
+    s = store("relative_strength")
+    e = started(s)
+    run(e, T(9, 14), T(9, 54, 50), rs_prices)
+    calls = []
+    real = e._scan
+    e._scan = lambda b: (calls.append(e.now), real(b))
+    e.on_timer(T(9, 55, 0))                                   # the 09:55 check
+    # a quote stamped 09:54:58 is drained from the queue just after it: it reopens the 09:54 bar, which the next
+    # timer closes again — still the 09:55 minute (seen live on Dec 11: scans at 12:35:00 and 12:35:11)
+    e.on_tick("NSE:HHH-EQ", T(9, 54, 58), {"ltp": 505.0, "volume_today": 1})
+    e.on_timer(T(9, 55, 11))
+    assert calls == [T(9, 55, 0)]
     summary = next(x["message"] for x in s.events if "stocks with full data" in x["message"])
     assert summary == "relative_strength 09:45: 0 qualified, 0 opened, 8/8 stocks with full data · nifty move +0.00"
 

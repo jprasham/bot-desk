@@ -118,6 +118,7 @@ class Engine:
         self.results_today: set | None = None
         self.last_qualified: dict = {}
         self.last_summary: dict = {}
+        self.last_check_minute = 0
 
     # ================================================================== setup
     def start(self, now: int) -> None:
@@ -380,6 +381,11 @@ class Engine:
         self.closed_bars = []
         self.store.upsert_bars(rows)
         minute_end = now // 60 * 60
+        # Polled quotes arrive over several seconds and close more bars after the timer already did:
+        # each minute's checks run once, at the first close.
+        if minute_end == self.last_check_minute:
+            return
+        self.last_check_minute = minute_end
         since_open = (minute_end - (ist_day_start(minute_end) + self.open_secs)) // 60
         due = set()
         for b in self.bots.values():
