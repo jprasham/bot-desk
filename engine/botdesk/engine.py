@@ -695,7 +695,9 @@ class Engine:
         elif st.status == "in_trade":
             st.status = "scanning"
         self._save_bot(bot)
-        self.event("exit", f"{bot.name} {g.underlying} exit · {g.exiting}", bot.id, next(iter(g.legs)), pnl=round(gross, 2))
+        # P&L after costs, like the desk total and the trade log (gross and costs go in data)
+        self.event("exit", f"{bot.name} {g.underlying} exit · {g.exiting}", bot.id, next(iter(g.legs)),
+                   pnl=round(gross - g.costs, 2), data={"gross_pnl": round(gross, 2), "costs": round(g.costs, 2)})
 
     def _log_trade(self, g: Group, bot: Bot, gross: float) -> None:
         """One row per closed trade (first leg = the traded instrument)."""
