@@ -283,9 +283,10 @@ def test_clock_based_trigger_never_holds_the_queue_for_a_later_session():
     assert pick_run(c, d, at(d, "15:50"), w) is None
 
 
-def test_desk_loss_cap_scales_with_capital_of_bots_that_are_on():
+def test_desk_loss_cap_is_the_sum_of_the_bots_daily_limits():
     from botdesk.risk import desk_loss_cap
-    assert desk_loss_cap({"daily_loss_cap_pct_of_capital": 1, "daily_loss_cap_inr": None}, 2_000_000) == 20_000
-    assert desk_loss_cap({"daily_loss_cap_pct_of_capital": 1}, 0) is None             # no bots on: nothing to cap
-    assert desk_loss_cap({"daily_loss_cap_pct_of_capital": None, "daily_loss_cap_inr": 100_000}, 2_000_000) == 100_000
-    assert desk_loss_cap(config.load()["desk_limits"], 2_000_000) == 20_000
+    dl = config.load()["desk_limits"]
+    assert desk_loss_cap(dl, [15_000, 15_000]) == 30_000
+    assert desk_loss_cap(dl, [15_000, 15_000, 25_000]) == 55_000                       # a new bot adds its limit
+    assert desk_loss_cap(dl, []) is None                                                # no bots on: nothing to cap
+    assert desk_loss_cap({"daily_loss_cap": None, "daily_loss_cap_inr": 100_000}, [15_000]) == 100_000

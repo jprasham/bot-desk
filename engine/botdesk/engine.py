@@ -867,7 +867,8 @@ class Engine:
                 b.state.paused_until, b.state.status, b.state.status_reason = None, "scanning", None
                 self._save_bot(b)
         realized, unreal = self._desk_pnl()
-        cap = desk_loss_cap(self.cfg["desk_limits"], self._desk_view().capital)
+        cap = desk_loss_cap(self.cfg["desk_limits"],
+                            [b.rule["limits"].get("daily_loss_inr") or 0 for b in self.bots.values() if b.enabled])
         if cap and not self.halted and realized + unreal <= -cap:
             self.halted = "desk daily loss cap hit — all bots off until the PM restarts tomorrow"
             for g in list(self.groups.values()):

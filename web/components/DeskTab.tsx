@@ -28,13 +28,14 @@ export function overallPnl(live: Live, bot: string | null): number {
   return closed + (pts.length ? Number(pts[pts.length - 1].unrealized) : 0);
 }
 
-/** Capital of the bots that are on, and the desk daily loss cap derived from it (config: % of capital, or fixed ₹). */
-export function deskCapital(live: Live): { capital: number; cap: number | null } {
-  const capital = activeBots(live).filter((s) => s.enabled)
-    .reduce((a, s) => a + Number((live.versions[s.id]?.rule as Rule | undefined)?.size?.capital_inr ?? 0), 0);
-  const dl = desk.desk_limits as { daily_loss_cap_pct_of_capital?: number | null; daily_loss_cap_inr?: number | null };
-  const cap = dl.daily_loss_cap_pct_of_capital ? (capital > 0 ? (capital * dl.daily_loss_cap_pct_of_capital) / 100 : null) : dl.daily_loss_cap_inr ?? null;
-  return { capital, cap };
+/** Capital of the bots that are on, and the desk daily loss cap (config: sum of those bots' daily limits, or fixed ₹). */
+export function deskCapital(live: Live): { capital: number; cap: number | null; fromBots: boolean } {
+  const on = activeBots(live).filter((s) => s.enabled).map((s) => (live.versions[s.id]?.rule ?? {}) as Rule);
+  const capital = on.reduce((a, r) => a + Number(r.size?.capital_inr ?? 0), 0);
+  const dl = desk.desk_limits as { daily_loss_cap?: string | null; daily_loss_cap_inr?: number | null };
+  const fromBots = dl.daily_loss_cap === "sum_of_bot_limits";
+  const sum = on.reduce((a, r) => a + Number(r.limits?.daily_loss_inr ?? 0), 0);
+  return { capital, cap: fromBots ? sum || null : dl.daily_loss_cap_inr ?? null, fromBots };
 }
 
 const lakh = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
@@ -87,7 +88,7 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
   const { day } = istNow();
   const deskPnl = botPnl(live, "desk");
   const deskOverall = overallPnl(live, null);
-  const { capital, cap } = deskCapital(live);
+  const { capital, cap, fromBots } = deskCapital(live);
   const keep = new Set(bots.map((s) => s.id));
   const allTrades = live.trades.filter((t) => keep.has(t.strategy_id));
   const winRate = allTrades.length ? Math.round((100 * allTrades.filter((t) => t.net_pnl > 0).length) / allTrades.length) : null;
@@ -200,9 +201,7 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
           <div className="guard">
             <div>Trading {suspended ? <b className="down">suspended</b> : <b className="up">on</b>} · {on} of {bots.length} bots on</div>
             <div>Desk capital {lakh(capital)} <span className="muted">(bots that are on)</span></div>
-            <div>Desk daily loss cap {cap ? lakh(cap) : "—"}
-              {(desk.desk_limits as { daily_loss_cap_pct_of_capital?: number | null }).daily_loss_cap_pct_of_capital
-                ? <span className="muted"> ({(desk.desk_limits as { daily_loss_cap_pct_of_capital: number }).daily_loss_cap_pct_of_capital}% of capital)</span> : null} · {used}% used</div>
+            <div>Desk daily loss cap {cap ? lakh(cap) : "—"}{fromBots ? <span className="muted"> (sum of the bots&apos; limits)</span> : null} · {used}% used</div>
             <div>Bot daily loss limit {same(lossLimits) ? `${lakh(lossLimits[0])} each` : onBots.map((b, i) => `${b.s.name} ${lakh(lossLimits[i])}`).join(" · ")}</div>
             <div>Per trade {same(perTrade) ? perTrade[0] : onBots.map((b, i) => `${b.s.name}: ${perTrade[i]}`).join(" · ")}</div>
             <div>Margin ≤ {marginPct}% of capital ({lakh((capital * marginPct) / 100)})</div>

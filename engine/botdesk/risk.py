@@ -5,11 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
-def desk_loss_cap(desk_limits: dict, capital: float) -> float | None:
-    """Desk daily loss cap: a % of the capital of the bots that are on, or a fixed ₹ amount."""
-    pct = desk_limits.get("daily_loss_cap_pct_of_capital")
-    if pct:
-        return capital * pct / 100 if capital > 0 else None
+def desk_loss_cap(desk_limits: dict, bot_limits: list[float]) -> float | None:
+    """Desk daily loss cap: the sum of the daily loss limits of the bots that are on, or a fixed ₹ amount."""
+    if desk_limits.get("daily_loss_cap") == "sum_of_bot_limits":
+        total = sum(x for x in bot_limits if x)
+        return total or None
     return desk_limits.get("daily_loss_cap_inr")
 
 
