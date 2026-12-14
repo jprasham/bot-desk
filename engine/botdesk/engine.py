@@ -16,7 +16,7 @@ from botdesk.contracts import Contract, Resolver
 from botdesk.evaluator import Evaluator, at_entry_nodes, value_key
 from botdesk.indicators import Indicators, bs_delta, implied_vol
 from botdesk.market import Market, hhmm_to_secs, ist_day_start
-from botdesk.risk import BotState, DeskView, EntryRequest, check_entry
+from botdesk.risk import BotState, DeskView, EntryRequest, check_entry, desk_loss_cap
 
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 # Fields kept in the daily tick file — enough for a replay to see exactly what the live run saw.
@@ -867,8 +867,8 @@ class Engine:
                 b.state.paused_until, b.state.status, b.state.status_reason = None, "scanning", None
                 self._save_bot(b)
         realized, unreal = self._desk_pnl()
-        cap = self.cfg["desk_limits"]["daily_loss_cap_inr"]
-        if not self.halted and realized + unreal <= -cap:
+        cap = desk_loss_cap(self.cfg["desk_limits"], self._desk_view().capital)
+        if cap and not self.halted and realized + unreal <= -cap:
             self.halted = "desk daily loss cap hit — all bots off until the PM restarts tomorrow"
             for g in list(self.groups.values()):
                 self._exit_group(g, "limit")

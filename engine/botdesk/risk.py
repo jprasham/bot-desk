@@ -5,6 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
+def desk_loss_cap(desk_limits: dict, capital: float) -> float | None:
+    """Desk daily loss cap: a % of the capital of the bots that are on, or a fixed ₹ amount."""
+    pct = desk_limits.get("daily_loss_cap_pct_of_capital")
+    if pct:
+        return capital * pct / 100 if capital > 0 else None
+    return desk_limits.get("daily_loss_cap_inr")
+
+
 @dataclass
 class Decision:
     ok: bool

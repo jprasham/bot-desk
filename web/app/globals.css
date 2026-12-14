@@ -78,3 +78,5 @@ td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top
 .suggest { position: absolute; z-index: 5; background: #fff; border: 1px solid var(--line); border-radius: 8px; max-height: 220px; overflow: auto; min-width: 220px; }
 .suggest div { padding: 6px 10px; cursor: pointer; } .suggest div:hover { background: var(--accent-soft); }
 @media (max-width: 900px) { .g2, .g3, .g6 { grid-template-columns: 1fr 1fr; } }
+.kpi .sub { font-size: 12px; font-weight: 400; color: var(--muted); }
+.bot .lbl { margin-bottom: 0; }

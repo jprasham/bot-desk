@@ -9,12 +9,15 @@ export interface PnlPoint { bot: string; ts: string; realized: number; unrealize
 export interface EventRow { id: number; ts: string; level: string; kind: string; strategy_id: string | null; symbol: string | null; message: string; pnl_inr: number | null }
 export interface Controls { trade_today: boolean; regime: string; direction: string; max_lots: number; reason: string; updated_at: string; updated_by_email: string | null }
 export interface EngineStatus { run_name: string | null; session_date: string | null; heartbeat_at: string | null; feed_ok: boolean | null; last_tick_at: string | null; token_ok: boolean | null; ws_symbols: number | null; ws_limit: number | null; message: string | null }
+export interface TradeRow { strategy_id: string; session_day: string; net_pnl: number }
 export interface Position { strategy_id: string; symbol: string; qty: number; avg_price: number; opened_at: string; time_stop_at: string | null; detail: Record<string, unknown> | null }
 
 export interface Live {
   strategies: Strategy[]; versions: Record<string, Version>; states: Record<string, BotStateRow>;
   pnl: PnlPoint[]; events: EventRow[]; controls: Controls | null; engine: EngineStatus | null;
   positions: Position[]; prices: Record<string, number>; prevClose: Record<string, number>; error: string | null; reload: () => void;
+  trades: TradeRow[];                      // every closed trade (net of costs), all days
+  startDay: Record<string, string>;        // first session each bot traded from (its v1 effective date)
 }
 
 /** Bots shown anywhere on the desk: everything except retired (archived) ones. */
@@ -26,6 +29,7 @@ const todayIst = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0
 export function useLive(enabled: boolean): Live {
   const [s, set] = useState<Omit<Live, "reload">>({
     strategies: [], versions: {}, states: {}, pnl: [], events: [], controls: null, engine: null, positions: [], prices: {}, prevClose: {}, error: null,
+    trades: [], startDay: {},
   });
   const busy = useRef(false);
 
@@ -35,7 +39,7 @@ export function useLive(enabled: boolean): Live {
     try {
       const day = todayIst();
       const since = new Date(`${day}T00:00:00+05:30`).toISOString();
-      const [st, ver, bs, pnl, ev, ctl, eng, pos, px] = await Promise.all([
+      const [st, ver, bs, pnl, ev, ctl, eng, pos, px, tr] = await Promise.all([
         supabase.from("strategies").select("*").order("created_at"),
         supabase.from("strategy_versions").select("strategy_id,version,rule_text,rule,check_status,check_findings,effective_from,created_at,created_by_email,owner_name").order("version", { ascending: false }),
         supabase.from("bot_state").select("*"),
@@ -45,10 +49,15 @@ export function useLive(enabled: boolean): Live {
         supabase.from("engine_status").select("*").eq("id", 1).single(),
         supabase.from("positions").select("*"),
         supabase.from("last_prices").select("symbol,ltp,prev_close").in("symbol", Object.values(desk.index_symbols)),
+        supabase.from("trades").select("strategy_id,session_day,net_pnl").limit(20000),
       ]);
-      const err = [st, ver, bs, pnl, ev, ctl, eng, pos, px].find((r) => r.error)?.error?.message ?? null;
+      const err = [st, ver, bs, pnl, ev, ctl, eng, pos, px, tr].find((r) => r.error)?.error?.message ?? null;
       const versions: Record<string, Version> = {};
-      for (const v of (ver.data ?? []) as Version[]) if (!versions[v.strategy_id]) versions[v.strategy_id] = v;
+      const startDay: Record<string, string> = {};
+      for (const v of (ver.data ?? []) as Version[]) {
+        if (!versions[v.strategy_id]) versions[v.strategy_id] = v;
+        if (!startDay[v.strategy_id] || v.effective_from < startDay[v.strategy_id]) startDay[v.strategy_id] = v.effective_from;
+      }
       set({
         strategies: (st.data ?? []) as Strategy[], versions,
         states: Object.fromEntries(((bs.data ?? []) as BotStateRow[]).map((r) => [r.strategy_id, r])),
@@ -58,6 +67,7 @@ export function useLive(enabled: boolean): Live {
         prices: Object.fromEntries(((px.data ?? []) as { symbol: string; ltp: number }[]).map((p) => [p.symbol, Number(p.ltp)])),
         prevClose: Object.fromEntries(((px.data ?? []) as { symbol: string; prev_close: number | null }[])
           .filter((p) => p.prev_close != null).map((p) => [p.symbol, Number(p.prev_close)])),
+        trades: ((tr.data ?? []) as TradeRow[]).map((t) => ({ ...t, net_pnl: Number(t.net_pnl) })), startDay,
         error: err,
       });
     } finally {
@@ -71,7 +81,7 @@ export function useLive(enabled: boolean): Live {
     let t: ReturnType<typeof setTimeout> | null = null;
     const soon = () => { if (t) return; t = setTimeout(() => { t = null; load(); }, 400); };   // coalesce bursts
     const ch = supabase.channel("desk");
-    for (const table of ["events", "positions", "pnl_points", "bot_state", "desk_controls", "engine_status", "strategies", "strategy_versions"])
+    for (const table of ["events", "positions", "pnl_points", "bot_state", "desk_controls", "engine_status", "strategies", "strategy_versions", "trades"])
       ch.on("postgres_changes", { event: "*", schema: "public", table }, soon);
     ch.subscribe();
     const poll = setInterval(load, 10_000);   // spec: everything else may poll every 5–10 s

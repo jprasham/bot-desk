@@ -106,7 +106,8 @@ bot_defaults:                  # applied when the PM's text leaves a field out -
     consecutive_loss_pause_min: 60
 
 desk_limits:
-  daily_loss_cap_inr: 100000                       # start: flatten all, all bots off
+  daily_loss_cap_pct_of_capital: 1                # desk loss cap = 1% of the capital of the bots that are on (PM, Dec 14)
+  daily_loss_cap_inr: null                         # a fixed ₹ cap instead; used only when the % above is null
   margin_used_max_pct_of_capital: 50              # of each bot's capital, and of the desk total
   max_lots_per_symbol_all_bots: 2
   sector_max_pct_of_gross: null                    # off (PM, Dec 11): the spec's 40% blocked every 2nd equal-sized trade

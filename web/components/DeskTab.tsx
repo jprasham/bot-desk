@@ -20,7 +20,28 @@ export function botPnl(live: Live, bot: string): { now: number | null; series: n
   return { now: series.length ? series[series.length - 1] : null, series };
 }
 
-type Rule = { regimes?: string[]; window?: { entries: [string, string] }; size?: { capital_inr?: number }; limits?: { daily_loss_inr?: number } };
+/** Since the bot started: every closed trade (net of costs) plus what is open now. */
+export function overallPnl(live: Live, bot: string | null): number {
+  const keep = bot ? new Set([bot]) : new Set(activeBots(live).map((s) => s.id));
+  const closed = live.trades.filter((t) => keep.has(t.strategy_id)).reduce((a, t) => a + t.net_pnl, 0);
+  const pts = live.pnl.filter((p) => p.bot === (bot ?? "desk"));
+  return closed + (pts.length ? Number(pts[pts.length - 1].unrealized) : 0);
+}
+
+/** Capital of the bots that are on, and the desk daily loss cap derived from it (config: % of capital, or fixed ₹). */
+export function deskCapital(live: Live): { capital: number; cap: number | null } {
+  const capital = activeBots(live).filter((s) => s.enabled)
+    .reduce((a, s) => a + Number((live.versions[s.id]?.rule as Rule | undefined)?.size?.capital_inr ?? 0), 0);
+  const dl = desk.desk_limits as { daily_loss_cap_pct_of_capital?: number | null; daily_loss_cap_inr?: number | null };
+  const cap = dl.daily_loss_cap_pct_of_capital ? (capital > 0 ? (capital * dl.daily_loss_cap_pct_of_capital) / 100 : null) : dl.daily_loss_cap_inr ?? null;
+  return { capital, cap };
+}
+
+const lakh = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+
+type Rule = { regimes?: string[]; window?: { entries: [string, string] };
+  size?: { capital_inr?: number; risk_per_trade_inr?: number; max_position_inr?: number; max_risk_inr?: number; lots?: number; qty?: number };
+  limits?: { daily_loss_inr?: number; max_open_positions?: number } };
 
 /** What a bot card says, in the order the engine would apply it. */
 function botStatus(live: Live, s: Strategy): { text: string; col: string; offToday?: string } {
@@ -65,17 +86,26 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
   const bots = activeBots(live);
   const { day } = istNow();
   const deskPnl = botPnl(live, "desk");
+  const deskOverall = overallPnl(live, null);
+  const { capital, cap } = deskCapital(live);
+  const keep = new Set(bots.map((s) => s.id));
+  const allTrades = live.trades.filter((t) => keep.has(t.strategy_id));
+  const winRate = allTrades.length ? Math.round((100 * allTrades.filter((t) => t.net_pnl > 0).length) / allTrades.length) : null;
   const statesToday = Object.values(live.states).filter((s) => (s.detail as { session_date?: string } | null)?.session_date === day);
   const trades = statesToday.reduce((a, s) => a + s.trades_today, 0);
-  const exitsToday = live.events.filter((e) => e.kind === "exit" && e.pnl_inr != null && e.ts >= new Date(`${day}T00:00:00+05:30`).toISOString());
-  const hit = exitsToday.length ? Math.round((100 * exitsToday.filter((e) => (e.pnl_inr ?? 0) > 0).length) / exitsToday.length) : null;
   const exposure = live.positions.reduce((a, p) => a + Math.abs(Number(p.qty) * Number(p.avg_price)), 0);
   const on = bots.filter((s) => s.enabled).length;
   const nSym = desk.index_symbols.nifty;
   const nifty = live.prices[nSym], niftyPrev = live.prevClose[nSym];
   const niftyChg = nifty && niftyPrev ? (nifty / niftyPrev - 1) * 100 : null;
-  const cap = desk.desk_limits.daily_loss_cap_inr;
-  const used = deskPnl.now != null && deskPnl.now < 0 ? Math.round((-deskPnl.now / cap) * 100) : 0;
+  const used = cap && deskPnl.now != null && deskPnl.now < 0 ? Math.round((-deskPnl.now / cap) * 100) : 0;
+  const onBots = bots.filter((s) => s.enabled).map((s) => ({ s, r: (live.versions[s.id]?.rule ?? {}) as Rule }));
+  const same = <T,>(xs: T[]) => xs.length > 0 && xs.every((x) => x === xs[0]);
+  const lossLimits = onBots.map((b) => b.r.limits?.daily_loss_inr ?? 0);
+  const perTrade = onBots.map((b) => b.r.size?.risk_per_trade_inr
+    ? `risk ${lakh(b.r.size.risk_per_trade_inr)}${b.r.size.max_position_inr ? ` · max ${lakh(b.r.size.max_position_inr)} per stock` : ""}`
+    : `${b.r.size?.lots ? `${b.r.size.lots} lot` : `${b.r.size?.qty ?? "?"} shares`} · risk ≤ ${lakh(b.r.size?.max_risk_inr ?? 0)}`);
+  const marginPct = desk.desk_limits.margin_used_max_pct_of_capital;
   const statuses = Object.fromEntries(bots.map((s) => [s.id, botStatus(live, s)]));
   const offToday = bots.filter((s) => statuses[s.id].offToday);
   const shown = new Set(bots.map((b) => b.id));                          // archived bots' history stays off the desk
@@ -115,11 +145,11 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
       </div>
 
       <div className="grid g6">
-        <div className="card kpi"><div className="l">Desk P&L</div><div className={`v ${tone(deskPnl.now)}`}>{inr(deskPnl.now)}</div></div>
-        <div className="card kpi"><div className="l">Trades</div><div className="v">{trades}</div></div>
-        <div className="card kpi"><div className="l">Hit rate</div><div className="v">{hit == null ? "—" : `${hit}%`}</div></div>
-        <div className="card kpi"><div className="l">Open exposure</div><div className="v">{exposure ? `≈ ₹${(exposure / 1e5).toFixed(0)}L` : "₹0"}</div></div>
-        <div className="card kpi"><div className="l">Bots on</div><div className="v">{on} of {bots.length}</div></div>
+        <div className="card kpi"><div className="l">P&L today</div><div className={`v ${tone(deskPnl.now ?? 0)}`}>{inr(deskPnl.now ?? 0)}</div></div>
+        <div className="card kpi"><div className="l">P&L overall</div><div className={`v ${tone(deskOverall)}`}>{inr(deskOverall)}</div></div>
+        <div className="card kpi"><div className="l">Trades</div><div className="v">{trades}<span className="sub"> today · {allTrades.length} total</span></div></div>
+        <div className="card kpi"><div className="l">Hit rate</div><div className="v">{winRate == null ? "—" : `${winRate}%`}<span className="sub"> overall</span></div></div>
+        <div className="card kpi"><div className="l">Open exposure</div><div className="v">{exposure ? `≈ ₹${(exposure / 1e5).toFixed(1)}L` : "₹0"}</div></div>
         <div className="card kpi"><div className="l">Nifty 50</div>
           <div className={`v ${tone(niftyChg)}`}>{niftyChg != null ? `${niftyChg > 0 ? "+" : ""}${niftyChg.toFixed(2)}%` : nifty ? nifty.toLocaleString("en-IN") : "—"}</div></div>
       </div>
@@ -129,6 +159,8 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
         {bots.map((s) => {
           const p = botPnl(live, s.id);
           const stt = statuses[s.id];
+          const all = overallPnl(live, s.id);
+          const start = live.startDay[s.id];
           return (
             <div key={s.id} className="card bot" onClick={() => openBot(s.id)}>
               <div className="row" style={{ justifyContent: "space-between", flexWrap: "nowrap" }}>
@@ -137,11 +169,12 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
                   {s.enabled ? "Suspend" : "Resume"}</button>}
               </div>
               <div className="st" style={{ color: stt.col }}>{stt.text}</div>
-              <div className="row" style={{ justifyContent: "space-between", marginTop: 14, flexWrap: "nowrap" }}>
-                <span className={`pnl ${tone(p.now)}`}>{inr(p.now ?? 0)}</span>
-                <Spark values={p.series} w={110} h={32} />
+              <div className="row" style={{ justifyContent: "space-between", marginTop: 12, flexWrap: "nowrap" }}>
+                <div><div className="lbl">Today</div><span className={`pnl ${tone(p.now ?? 0)}`}>{inr(p.now ?? 0)}</span></div>
+                <div><div className="lbl">Overall</div><span className={`pnl ${tone(all)}`}>{inr(all)}</span></div>
+                <Spark values={p.series} w={90} h={32} />
               </div>
-              <div className="owner">{s.owner_name ?? s.created_by_email ?? ""}</div>
+              <div className="owner">{s.owner_name ?? s.created_by_email ?? ""}{start ? ` · since ${dayLabel(start)}` : ""}</div>
             </div>
           );
         })}
@@ -166,9 +199,13 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
           <h3>Guardrails</h3>
           <div className="guard">
             <div>Trading {suspended ? <b className="down">suspended</b> : <b className="up">on</b>} · {on} of {bots.length} bots on</div>
-            <div>Desk cap ₹{cap.toLocaleString("en-IN")} · {used}% used</div>
-            <div>Bot daily limit ₹{desk.bot_defaults.limits.daily_loss_inr.toLocaleString("en-IN")} default · set per bot</div>
-            <div>{desk.bot_defaults.size.lots} lot per trade · risk ≤ ₹{(desk.bot_defaults.size.max_risk_inr / 1000).toFixed(0)}K</div>
+            <div>Desk capital {lakh(capital)} <span className="muted">(bots that are on)</span></div>
+            <div>Desk daily loss cap {cap ? lakh(cap) : "—"}
+              {(desk.desk_limits as { daily_loss_cap_pct_of_capital?: number | null }).daily_loss_cap_pct_of_capital
+                ? <span className="muted"> ({(desk.desk_limits as { daily_loss_cap_pct_of_capital: number }).daily_loss_cap_pct_of_capital}% of capital)</span> : null} · {used}% used</div>
+            <div>Bot daily loss limit {same(lossLimits) ? `${lakh(lossLimits[0])} each` : onBots.map((b, i) => `${b.s.name} ${lakh(lossLimits[i])}`).join(" · ")}</div>
+            <div>Per trade {same(perTrade) ? perTrade[0] : onBots.map((b, i) => `${b.s.name}: ${perTrade[i]}`).join(" · ")}</div>
+            <div>Margin ≤ {marginPct}% of capital ({lakh((capital * marginPct) / 100)})</div>
           </div>
         </div>
       </div>

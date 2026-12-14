@@ -2,7 +2,7 @@
 import type { Live } from "@/lib/live";
 import { hhmm, inr } from "@/lib/rule";
 import { desk } from "@/lib/supabase";
-import { botPnl } from "./DeskTab";
+import { botPnl, deskCapital } from "./DeskTab";
 
 const bar = (used: number, limit: number) => {
   const pct = limit ? Math.min(100, Math.round((used / limit) * 100)) : 0;
@@ -21,6 +21,8 @@ export function RiskTab({ live }: { live: Live }) {
   const dl = desk.desk_limits;
   const deskNow = botPnl(live, "desk").now ?? 0;
   const deskLoss = Math.max(0, -deskNow);
+  const { cap } = deskCapital(live);
+  const capTxt = cap ? `₹${Math.round(cap).toLocaleString("en-IN")}` : "—";
   const c = live.controls;
   const missing = [
     desk.session.bad_tick_filter_pct == null && "session.bad_tick_filter_pct",
@@ -28,7 +30,7 @@ export function RiskTab({ live }: { live: Live }) {
   ].filter(Boolean);
   const ladder = [
     ["Bot hits its daily loss", "Pause bot for the day", "Auto next session", "per bot"],
-    ["Desk hits its daily cap", "Flatten all, all bots off", "PM restarts next day", `₹${dl.daily_loss_cap_inr.toLocaleString("en-IN")}`],
+    ["Desk hits its daily cap", "Flatten all, all bots off", "PM restarts next day", capTxt],
     ["Desk weekly drawdown", "Max 1 lot everywhere", "PM review", dl.weekly_drawdown_inr ? `₹${Number(dl.weekly_drawdown_inr).toLocaleString("en-IN")}` : "not set"],
     ["Desk monthly drawdown", "Back to replay, review every bot", "Written post-mortem", dl.monthly_drawdown_inr ? `₹${Number(dl.monthly_drawdown_inr).toLocaleString("en-IN")}` : "not set"],
   ];
@@ -60,7 +62,7 @@ export function RiskTab({ live }: { live: Live }) {
         <div className="card">
           <h3>Desk layer</h3>
           <dl className="dl">
-            <dt>Daily cap</dt><dd>{bar(deskLoss, dl.daily_loss_cap_inr)}{inr(deskNow)} of −₹{dl.daily_loss_cap_inr.toLocaleString("en-IN")}</dd>
+            <dt>Daily cap</dt><dd>{bar(deskLoss, cap ?? 0)}{inr(deskNow)} of −{capTxt}</dd>
             <dt>Margin cap</dt><dd>{dl.margin_used_max_pct_of_capital}% of each bot’s capital and of the desk total</dd>
             <dt>Bad-price filter</dt><dd>{Object.entries(desk.session.bad_tick_filter_pct as Record<string, number>).map(([k, v]) => `${k} ${v}%`).join(" · ")}</dd>
             <dt>Futures roll</dt><dd>next month’s contract {desk.instruments.future.roll_days_before_expiry} trading days before expiry</dd>
