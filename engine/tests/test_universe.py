@@ -312,3 +312,12 @@ def test_position_already_in_the_trade_log_is_not_revived():
     e.start(T(12, 20))
     assert not e.groups and not s.positions
     assert any("stale open position removed" in x["message"] for x in s.events)
+
+
+def test_results_calendar_duplicate_rows_kept_once():
+    # 15 Dec: NSE listed one meeting twice; the upsert then failed and the calendar counted as "not loaded",
+    # so every entry was refused for skip_results_day.
+    from botdesk.reference import parse_results_calendar
+    row = {"symbol": "abc", "date": "15-Dec-2026", "purpose": "Financial Results", "bm_desc": ""}
+    out = parse_results_calendar([row, dict(row), {**row, "symbol": "XYZ"}], "(?i)results")
+    assert [(s, d) for s, d, _ in out] == [("ABC", "2026-12-15"), ("XYZ", "2026-12-15")]

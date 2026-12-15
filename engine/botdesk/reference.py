@@ -82,7 +82,7 @@ def parse_ban_csv(text: str) -> set[str]:
 def parse_results_calendar(rows: list, purpose_regex: str) -> list[tuple[str, str, str]]:
     """NSE event-calendar rows -> (symbol, ISO day, purpose) for results meetings."""
     pat = re.compile(purpose_regex)
-    out = []
+    out, seen = [], set()
     for r in rows or []:
         text = f"{r.get('purpose') or ''} {r.get('bm_desc') or ''}"
         if not r.get("symbol") or not r.get("date") or not pat.search(text):
@@ -91,7 +91,11 @@ def parse_results_calendar(rows: list, purpose_regex: str) -> list[tuple[str, st
             day = datetime.strptime(r["date"], "%d-%b-%Y").date().isoformat()
         except ValueError:
             continue
-        out.append((str(r["symbol"]).upper(), day, (r.get("purpose") or "")[:120]))
+        key = (str(r["symbol"]).upper(), day)
+        if key in seen:                      # NSE sometimes lists one meeting twice; the upsert refuses duplicates
+            continue
+        seen.add(key)
+        out.append((*key, (r.get("purpose") or "")[:120]))
     return out
 
 
