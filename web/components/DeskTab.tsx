@@ -56,6 +56,7 @@ export function deskCapital(live: Live): { capital: number; cap: number | null; 
 
 const lakh = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 
+type DayTypeSize = { up: { risk_tiers: { risk_inr: number }[] }; neutral: { risk_inr: number }; down: { notional_per_side_inr: number } };
 type Rule = { regimes?: string[]; window?: { entries: [string, string] };
   size?: { capital_inr?: number; risk_per_trade_inr?: number; max_position_inr?: number; max_risk_inr?: number; lots?: number; qty?: number };
   limits?: { daily_loss_inr?: number; max_open_positions?: number } };
@@ -121,9 +122,15 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
   const onBots = bots.filter((s) => s.enabled).map((s) => ({ s, r: (live.versions[s.id]?.rule ?? {}) as Rule }));
   const same = <T,>(xs: T[]) => xs.length > 0 && xs.every((x) => x === xs[0]);
   const lossLimits = onBots.map((b) => b.r.limits?.daily_loss_inr ?? 0);
-  const perTrade = onBots.map((b) => b.r.size?.risk_per_trade_inr
-    ? `risk ${lakh(b.r.size.risk_per_trade_inr)}${b.r.size.max_position_inr ? ` · max ${lakh(b.r.size.max_position_inr)} per stock` : ""}`
-    : `${b.r.size?.lots ? `${b.r.size.lots} lot` : `${b.r.size?.qty ?? "?"} shares`} · risk ≤ ${lakh(b.r.size?.max_risk_inr ?? 0)}`);
+  const perTrade = onBots.map((b) => {
+    const dt = (b.r as { mode?: string; day_type?: DayTypeSize }).mode === "day_type" ? (b.r as { day_type: DayTypeSize }).day_type : null;
+    if (!dt) return null;
+    const risks = [...dt.up.risk_tiers.map((t) => t.risk_inr), dt.neutral.risk_inr];
+    return `risk ${lakh(Math.min(...risks))}–${lakh(Math.max(...risks))} by Total, pairs ${lakh(dt.down.notional_per_side_inr)} a side · ` +
+      `max ${lakh(b.r.size?.max_position_inr ?? 0)} per stock`;
+  }).map((x, i) => x ?? (onBots[i].r.size?.risk_per_trade_inr
+    ? `risk ${lakh(onBots[i].r.size!.risk_per_trade_inr!)}${onBots[i].r.size?.max_position_inr ? ` · max ${lakh(onBots[i].r.size!.max_position_inr!)} per stock` : ""}`
+    : `${onBots[i].r.size?.lots ? `${onBots[i].r.size?.lots} lot` : `${onBots[i].r.size?.qty ?? "?"} shares`} · risk ≤ ${lakh(onBots[i].r.size?.max_risk_inr ?? 0)}`));
   const marginPct = desk.desk_limits.margin_used_max_pct_of_capital;
   const statuses = Object.fromEntries(bots.map((s) => [s.id, botStatus(live, s)]));
   const offToday = bots.filter((s) => statuses[s.id].offToday);
