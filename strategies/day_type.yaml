@@ -1,7 +1,7 @@
 # Paper bot from the PM's rules (15 Dec 2026). The engine runs `rule` (engine/botdesk/daytype.py, mode day_type);
 # `rule_text` is the PM's own words. The Prior score comes from the evening job (engine/botdesk/prior.py, config `prior`).
 # Changing this file and pushing to main saves a new version (supabase-deploy, seed job).
-slug: day-type
+slug: day_type
 owner: Prasham Jain
 rule_text: |
   BOT 3: Day-Type Strategy
