@@ -56,6 +56,7 @@ class MemoryStore:
     def update_engine_status(self, s): self.status.update(s)
     def upsert_bars(self, rows): self.bars.extend(rows)
     def insert_trade(self, t): self.trades.append(dict(t))
+    def closed_signal_ids(self, ids): return {t.get("signal_id") for t in self.trades} & set(ids)
 
 
 def auth_headers(key: str) -> dict:
@@ -196,3 +197,9 @@ class SupabaseStore:
         for i in range(0, len(rows), 1000):
             self._insert("bars_1m", rows[i:i + 1000], upsert_on="symbol,ts")
     def insert_trade(self, t): self._insert("trades", [t])
+
+    def closed_signal_ids(self, ids):
+        if not ids:
+            return set()
+        rows = self._select("trades", {"select": "signal_id", "signal_id": f"in.({','.join(str(int(i)) for i in ids)})"})
+        return {r["signal_id"] for r in rows}

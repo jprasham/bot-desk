@@ -298,3 +298,17 @@ def test_intraday_trade_carried_from_an_earlier_day_is_closed_at_the_open():
     run(e, T(9, 14, 50), T(9, 15, 30), rs_prices)
     assert not e.groups and not s.positions
     assert [t["exit_reason"] for t in s.trades] == ["carried_over"]
+
+
+def test_position_already_in_the_trade_log_is_not_revived():
+    """Dec 15: NAM-INDIA was recorded as closed by hand; the am run re-saves its open copy at shutdown."""
+    s = store("relative_strength")
+    s.positions[("relative_strength", "NSE:AAA-EQ")] = {
+        "strategy_id": "relative_strength", "symbol": "NSE:AAA-EQ", "qty": 285, "avg_price": 1000.0,
+        "detail": {"group": "g2026-11-30-2", "underlying": "AAA", "side": "long", "entry_day": "2026-11-30",
+                   "segment": "equity_intraday", "lot_size": 1, "signal_id": 97}}
+    s.trades.append({"signal_id": 97, "underlying": "AAA", "exit_reason": "square_off"})
+    e = Engine(cfg(), s, DAY_S, "pm")
+    e.start(T(12, 20))
+    assert not e.groups and not s.positions
+    assert any("stale open position removed" in x["message"] for x in s.events)

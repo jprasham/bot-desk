@@ -212,8 +212,16 @@ class Engine:
         return n
 
     def _restore_positions(self) -> None:
-        for p in self.store.load_positions():
+        rows = self.store.load_positions()
+        # a position whose trade is already in the trade log was closed (or corrected) elsewhere: don't revive it
+        closed = self.store.closed_signal_ids({(p.get("detail") or {}).get("signal_id") for p in rows} - {None})
+        for p in rows:
             det = p.get("detail") or {}
+            if det.get("signal_id") in closed:
+                self.store.delete_position(p["strategy_id"], p["symbol"])
+                self.event("warn", f"{p['symbol']}: already closed in the trade log — stale open position removed",
+                           p["strategy_id"], p["symbol"], level="warn")
+                continue
             gid = det.get("group") or f"g{next(_group_ids)}"
             g = self.groups.get(gid)
             if not g:
