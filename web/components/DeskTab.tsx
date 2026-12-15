@@ -43,7 +43,10 @@ export function overallPnl(live: Live, bot: string | null): number {
 
 /** Capital of the bots that are on, and the desk daily loss cap (config: sum of those bots' daily limits, or fixed ₹). */
 export function deskCapital(live: Live): { capital: number; cap: number | null; fromBots: boolean } {
-  const on = activeBots(live).filter((s) => s.enabled).map((s) => (live.versions[s.id]?.rule ?? {}) as Rule);
+  // as the engine counts them: bots that are on and already trading (a new bot counts from its first session)
+  const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+  const on = activeBots(live).filter((s) => s.enabled && (live.versions[s.id]?.effective_from ?? "") <= today)
+    .map((s) => (live.versions[s.id]?.rule ?? {}) as Rule);
   const capital = on.reduce((a, r) => a + Number(r.size?.capital_inr ?? 0), 0);
   const dl = desk.desk_limits as { daily_loss_cap?: string | null; daily_loss_cap_inr?: number | null };
   const fromBots = dl.daily_loss_cap === "sum_of_bot_limits";

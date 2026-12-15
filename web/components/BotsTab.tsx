@@ -59,7 +59,8 @@ function OpenPositions({ live, id, stopPct }: { live: Live; id: string; stopPct?
 interface PriorRun { as_of: string; stocks: number; computed_at: string;
   summary: { factor_rank: { index: string; avg_3m_6m_pct: number }[]; sector_rank: { index: string; excess_3m_pct: number }[];
     factor_top: string[]; factor_bottom: string[]; sector_top: string[]; sector_bottom: string[]; nifty_3m_pct: number | null;
-    factor_missing: string[]; sector_missing: string[]; no_history: string[]; no_sector: string[]; history_errors: string[] } }
+    factor_missing: string[]; sector_missing: string[]; no_history: string[]; no_sector: string[]; history_errors: string[];
+    index_sessions?: Record<string, number> } }
 interface PriorRow { symbol: string; prior: number; detail: { factor_member: number; factor_rank: number; sector_rank: number; near_high: number;
   in_indices: string[]; sector: string | null; off_high_pct: number | null } | null }
 
@@ -84,7 +85,8 @@ function PriorPanel() {
   if (run === null) return <div className="card"><h3>Prior score</h3><p className="down">Not computed yet — the evening job (16:40 IST) or the next morning run makes it.</p></div>;
   const s = run.summary;
   const dist = rows.reduce<Record<number, number>>((a, r) => ({ ...a, [r.prior]: (a[r.prior] ?? 0) + 1 }), {});
-  const gaps = [...(s.factor_missing ?? []).map((x) => `${idx(x)} (no returns)`), ...(s.sector_missing ?? []).map((x) => `${idx(x)} (no returns)`)];
+  const why = (x: string) => (s.index_sessions?.[x] != null ? `only ${s.index_sessions[x]} sessions of Fyers history — not ranked` : "no returns — not ranked");
+  const gaps = [...(s.factor_missing ?? []).map((x) => `${idx(x)} (${why(x)})`), ...(s.sector_missing ?? []).map((x) => `${idx(x)} (${why(x)})`)];
   return (
     <div className="card">
       <div className="row" style={{ justifyContent: "space-between" }}>
