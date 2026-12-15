@@ -247,3 +247,54 @@ def test_reversal_without_volume_history_never_fires():
     e = started(s)                                                 # no 5-minute history loaded
     run_rev(e, T(9, 14), T(9, 52), rev_prices)
     assert not [x for x in s.signals if x["kind"] == "entry"]
+
+
+
+def todays_5m(e: Engine, prices, until):
+    """The 5-minute bars a pm run loads at start-up (09:15 → until), from the same price path."""
+    for sym in prices(T(9, 15)):
+        e.market.load_5m_history(sym, [[t, 0, 0, 0, prices(t + 300)[sym], 0] for t in range(T(9, 15), until, 300)])
+
+
+def test_pm_run_keeps_am_trades_and_squares_off_all_of_them():
+    """Dec 14: the pm run numbered its new trades from 1 again and overwrote a restored am trade (NAM-INDIA),
+    which then was never squared off. Every trade from both runs must close at 15:15."""
+    s = store("relative_strength")
+    am = Engine(cfg(), s, DAY_S, "am")
+    am.start(T(9, 14))
+    run(am, T(9, 14), T(9, 52), rs_prices)
+    am_open = {g.underlying for g in am.groups.values()}
+    assert len(am_open) == 5
+    am.shutdown()
+
+    def later(t):                                                     # CCC falls through its 1% stop after 12:20
+        px = rs_prices(t)
+        if t > T(12, 21):
+            px["NSE:CCC-EQ"] = 1000 * 1.011 * 0.98
+        return px
+    import itertools
+    import botdesk.engine as engine_module
+    engine_module._group_ids = itertools.count(1)                     # a new run is a new process: counters restart
+    pm = Engine(cfg(), s, DAY_S, "pm")
+    pm.start(T(12, 20, 20))
+    todays_5m(pm, later, T(12, 20))
+    assert {g.underlying for g in pm.groups.values()} == am_open
+    run(pm, T(12, 20, 20), T(12, 30, 5), later)
+    assert len(pm.groups) == 5 and "BBB" in {g.underlying for g in pm.groups.values()}   # BBB took CCC's slot
+    run(pm, T(15, 14, 50), T(15, 15, 20), later)
+    assert not pm.groups and not s.positions
+    assert {t["underlying"] for t in s.trades} == am_open | {"BBB"}
+
+
+def test_intraday_trade_carried_from_an_earlier_day_is_closed_at_the_open():
+    s = store("relative_strength")
+    s.positions[("relative_strength", "NSE:AAA-EQ")] = {
+        "strategy_id": "relative_strength", "symbol": "NSE:AAA-EQ", "qty": 285, "avg_price": 1000.0,
+        "detail": {"group": "g2026-11-30-2", "underlying": "AAA", "side": "long", "entry_day": "2026-11-30",
+                   "entry_ts": T(12, 5) - 86400, "segment": "equity_intraday", "lot_size": 1}}
+    e = Engine(cfg(), s, DAY_S, "am")
+    e.start(T(9, 0))
+    assert len(e.groups) == 1
+    run(e, T(9, 14, 50), T(9, 15, 30), rs_prices)
+    assert not e.groups and not s.positions
+    assert [t["exit_reason"] for t in s.trades] == ["carried_over"]

@@ -7,6 +7,7 @@ Every timer step (≤1 s):        controls, minute roll -> entries on bar close,
 from __future__ import annotations
 
 import itertools
+import uuid
 import math
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -609,7 +610,8 @@ class Engine:
         return c.type
 
     def _open_group(self, bot: Bot, t: Target, req: EntryRequest, sig_id, frozen: dict | None = None, record: dict | None = None) -> None:
-        g = Group(f"g{self.day}-{next(_group_ids)}", bot.id, t.underlying, req.side, {}, self.now, self.day, signal_id=sig_id,
+        # ids must be unique across runs: the pm run restores the am run's trades (Dec 14: a reused id overwrote one)
+        g = Group(f"g{self.day}-{self.run}-{uuid.uuid4().hex[:8]}", bot.id, t.underlying, req.side, {}, self.now, self.day, signal_id=sig_id,
                   entry_values=frozen or {}, record=record or {})
         slip = bot.rule.get("slippage_pct")
         for c in t.contracts:
@@ -773,6 +775,9 @@ class Engine:
                 self._exit_group(g, "time_stop")
             elif x.get("square_off") and hhmm >= x["square_off"] and g.entry_day == self.day:
                 self._exit_group(g, "square_off")
+            elif x.get("square_off") and g.entry_day < self.day and self._in_market(self.now):
+                # an intraday trade still open from an earlier session: close it at the first chance
+                self._exit_group(g, "carried_over")
             elif x.get("hold_days") and self._sessions_between(g.entry_day, self.day) >= x["hold_days"] and self._in_market(self.now):
                 self._exit_group(g, "hold_days")
 
