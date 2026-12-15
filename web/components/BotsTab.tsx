@@ -1,7 +1,7 @@
 "use client";
 import { Fragment, useEffect, useState } from "react";
 import { activeBots, botLabel, type Live, ownerOf, type Position } from "@/lib/live";
-import { entryLines, exitSummary, hhmm, inr, instrumentSummary, sizeSummary, tone } from "@/lib/rule";
+import { dayTypeLines, entryLines, exitSummary, hhmm, inr, instrumentSummary, sizeSummary, tone } from "@/lib/rule";
 import { desk, supabase } from "@/lib/supabase";
 import { botPnl } from "./DeskTab";
 import { Spark } from "./Spark";
@@ -31,8 +31,11 @@ function OpenPositions({ live, id, stopPct }: { live: Live; id: string; stopPct?
   const rows = pos.map((p: Position) => {
     const qty = Number(p.qty), avg = Number(p.avg_price), last = px[p.symbol]?.ltp;
     const pnl = last != null ? (last - avg) * qty : null;
-    const stopPx = stopPct ? avg * (qty > 0 ? 1 - stopPct / 100 : 1 + stopPct / 100) : null;
-    return { p, qty, avg, last, pnl, pct: pnl != null ? (pnl / Math.abs(avg * qty)) * 100 : null, stopPx, ts: px[p.symbol]?.ts };
+    // Day-Type trades carry their own stop (and may have moved it to entry); a pair has only a pair-level stop
+    const ev = ((p.detail ?? {}) as { entry_values?: { mode?: string; stop_pct?: number; breakeven?: boolean } }).entry_values ?? {};
+    const sp = ev.stop_pct ?? stopPct;
+    const stopPx = ev.mode === "pair" ? null : ev.breakeven ? avg : sp ? avg * (qty > 0 ? 1 - sp / 100 : 1 + sp / 100) : null;
+    return { p, qty, avg, last, pnl, pct: pnl != null ? (pnl / Math.abs(avg * qty)) * 100 : null, stopPx, pair: ev.mode === "pair", ts: px[p.symbol]?.ts };
   });
   const total = rows.reduce((a, r) => a + (r.pnl ?? 0), 0);
   return (
@@ -44,11 +47,64 @@ function OpenPositions({ live, id, stopPct }: { live: Live; id: string; stopPct?
       <table><thead><tr><th>Stock</th><th>Side</th><th>Qty</th><th>Entry</th><th>Stop</th><th>Last price</th><th>P&amp;L</th><th>P&amp;L %</th><th>Opened</th></tr></thead>
         <tbody>{rows.length === 0 ? <tr><td colSpan={9} className="muted">No open positions.</td></tr> : rows.map((r) =>
           <tr key={r.p.symbol}><td>{r.p.symbol.replace(/^(NSE|BSE):|-EQ$/g, "")}</td><td>{r.qty > 0 ? "long" : "short"}</td><td>{Math.abs(r.qty)}</td>
-            <td>{r.avg.toFixed(2)}</td><td>{r.stopPx != null ? r.stopPx.toFixed(2) : "—"}</td>
+            <td>{r.avg.toFixed(2)}</td><td>{r.stopPx != null ? r.stopPx.toFixed(2) : r.pair ? <span className="muted">pair</span> : "—"}</td>
             <td>{r.last != null ? r.last.toFixed(2) : "—"}{r.ts && <span className="muted" style={{ fontSize: 11 }}> · {hhmm(r.ts)}</span>}</td>
             <td className={tone(r.pnl)}>{r.pnl != null ? inr(r.pnl) : "—"}</td>
             <td className={tone(r.pct)}>{r.pct != null ? `${r.pct > 0 ? "+" : ""}${r.pct.toFixed(2)}%` : "—"}</td>
             <td>{hhmm(r.p.opened_at)}</td></tr>)}</tbody></table>
+    </div>
+  );
+}
+
+interface PriorRun { as_of: string; stocks: number; computed_at: string;
+  summary: { factor_rank: { index: string; avg_3m_6m_pct: number }[]; sector_rank: { index: string; excess_3m_pct: number }[];
+    factor_top: string[]; factor_bottom: string[]; sector_top: string[]; sector_bottom: string[]; nifty_3m_pct: number | null;
+    factor_missing: string[]; sector_missing: string[]; no_history: string[]; no_sector: string[]; history_errors: string[] } }
+interface PriorRow { symbol: string; prior: number; detail: { factor_member: number; factor_rank: number; sector_rank: number; near_high: number;
+  in_indices: string[]; sector: string | null; off_high_pct: number | null } | null }
+
+const idx = (s: string | null | undefined) => (s ?? "—").replace(/^(NSE|BSE):|-INDEX$/g, "");
+const pt = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : "0");
+
+/** BOT 3: the Prior score it trades on (latest evening run) — rankings, every stock's four checks, data gaps. */
+function PriorPanel() {
+  const [run, setRun] = useState<PriorRun | null | undefined>(undefined);
+  const [rows, setRows] = useState<PriorRow[]>([]);
+  useEffect(() => {
+    supabase.from("prior_runs").select("*").order("as_of", { ascending: false }).limit(1).then(async ({ data }) => {
+      const r = (data?.[0] ?? null) as PriorRun | null;
+      setRun(r);
+      if (r) {
+        const { data: sc } = await supabase.from("prior_scores").select("symbol,prior,detail").eq("as_of", r.as_of).order("prior", { ascending: false }).order("symbol").limit(1000);
+        setRows((sc ?? []) as PriorRow[]);
+      }
+    });
+  }, []);
+  if (run === undefined) return null;
+  if (run === null) return <div className="card"><h3>Prior score</h3><p className="down">Not computed yet — the evening job (16:40 IST) or the next morning run makes it.</p></div>;
+  const s = run.summary;
+  const dist = rows.reduce<Record<number, number>>((a, r) => ({ ...a, [r.prior]: (a[r.prior] ?? 0) + 1 }), {});
+  const gaps = [...(s.factor_missing ?? []).map((x) => `${idx(x)} (no returns)`), ...(s.sector_missing ?? []).map((x) => `${idx(x)} (no returns)`)];
+  return (
+    <div className="card">
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <h3 style={{ margin: 0 }}>Prior score · as of {run.as_of}</h3>
+        <span className="muted" style={{ fontSize: 12 }}>{run.stocks} stocks · computed {new Date(run.computed_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false })}</span>
+      </div>
+      <p className="muted" style={{ fontSize: 12, margin: "6px 0" }}>{Object.entries(dist).sort((a, b) => Number(b[0]) - Number(a[0])).map(([k, n]) => `${pt(Number(k))}: ${n}`).join(" · ")}</p>
+      <dl className="dl">
+        <dt>Factor indices</dt><dd>{s.factor_rank.map((f) => `${idx(f.index)} ${f.avg_3m_6m_pct > 0 ? "+" : ""}${f.avg_3m_6m_pct}%`).join(" › ")} <span className="muted">(avg of 3m and 6m; top 2 +1, bottom 2 −1)</span></dd>
+        <dt>Sectors</dt><dd>top {s.sector_top.map(idx).join(", ")} · bottom {s.sector_bottom.map(idx).join(", ")} <span className="muted">(3m vs Nifty {s.nifty_3m_pct != null ? `${s.nifty_3m_pct > 0 ? "+" : ""}${s.nifty_3m_pct}%` : "—"})</span></dd>
+        {(gaps.length > 0 || s.no_history?.length > 0 || s.no_sector?.length > 0) && <><dt>Data gaps</dt><dd className="muted" style={{ fontSize: 12 }}>
+          {[...gaps, s.no_history?.length ? `no 52-week history: ${s.no_history.join(", ")}` : "", s.no_sector?.length ? `no sector: ${s.no_sector.join(", ")}` : ""].filter(Boolean).join(" · ")} (scored 0 on that check)</dd></>}
+      </dl>
+      <div style={{ maxHeight: 320, overflowY: "auto", marginTop: 8 }}>
+        <table><thead><tr><th>Stock</th><th>Prior</th><th>In index</th><th>Index rank</th><th>Sector</th><th>Sector rank</th><th>Off 52w high</th></tr></thead>
+          <tbody>{rows.map((r) => <tr key={r.symbol}><td>{r.symbol}</td><td className={tone(r.prior)}><b>{pt(r.prior)}</b></td>
+            <td>{pt(r.detail?.factor_member ?? 0)}{r.detail?.in_indices?.length ? <span className="muted" style={{ fontSize: 11 }}> {r.detail.in_indices.map(idx).join(", ")}</span> : ""}</td>
+            <td>{pt(r.detail?.factor_rank ?? 0)}</td><td>{idx(r.detail?.sector)}</td><td>{pt(r.detail?.sector_rank ?? 0)}</td>
+            <td>{r.detail?.off_high_pct != null ? `${r.detail.off_high_pct.toFixed(1)}% (${pt(r.detail.near_high)})` : "—"}</td></tr>)}</tbody></table>
+      </div>
     </div>
   );
 }
@@ -105,9 +161,14 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
           <p style={{ marginTop: 0, whiteSpace: "pre-wrap", maxHeight: 320, overflowY: "auto" }}>{v?.rule_text}</p>
           {r && <dl className="dl">
             <dt>Instrument</dt><dd>{instrumentSummary(r.instrument)}</dd>
-            {entryLines(r.entry, r.side).map(([k, x]) => <Fragment key={k}><dt>{k}</dt><dd><span className="code">{x}</span></dd></Fragment>)}
-            <dt>Exit</dt><dd>{exitSummary(r.exit)}</dd>
-            <dt>Size</dt><dd>{sizeSummary(r.size, r.exit.stop_pct)}</dd>
+            {r.mode === "day_type" ? <>
+              {dayTypeLines(r.day_type, r.size).map(([k, x]) => <Fragment key={k}><dt>{k}</dt><dd>{x}</dd></Fragment>)}
+              <dt>Exit</dt><dd>{exitSummary(r.exit)}</dd>
+            </> : <>
+              {entryLines(r.entry, r.side).map(([k, x]) => <Fragment key={k}><dt>{k}</dt><dd><span className="code">{x}</span></dd></Fragment>)}
+              <dt>Exit</dt><dd>{exitSummary(r.exit)}</dd>
+              <dt>Size</dt><dd>{sizeSummary(r.size, r.exit.stop_pct)}</dd>
+            </>}
             <dt>Capital</dt><dd>{r.size.capital_inr ? `₹${Number(r.size.capital_inr).toLocaleString("en-IN")}` : "not set"}</dd>
             <dt>Window · regimes</dt><dd>{r.window.entries.join("–")} · {r.regimes.join(", ")}</dd>
           </dl>}
@@ -129,6 +190,7 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
           </div>}
         </div>
       </div>
+      {r?.mode === "day_type" && <PriorPanel />}
       <div className="card">
         <h3>Trades today</h3>
         <table><thead><tr><th>Time</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Price</th><th>Costs</th><th>Exit reason</th></tr></thead>
@@ -145,7 +207,7 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
               <td>{hhmm(t.entry_ts)} @ {Number(t.entry_price).toFixed(2)}</td><td>{t.stop_price != null ? Number(t.stop_price).toFixed(2) : "—"}</td><td>{t.qty}</td>
               <td>{t.exit_ts ? `${hhmm(t.exit_ts)} @ ${Number(t.exit_price).toFixed(2)}` : "—"}</td><td>{t.exit_reason?.replace("_", " ")}</td>
               <td className={tone(Number(t.net_pnl))}>{inr(Number(t.net_pnl))}</td>
-              <td className="muted" style={{ fontSize: 12 }}>{Object.entries(t.record ?? {}).map(([k, v]) => `${k.replace(/_/g, " ")} ${typeof v === "number" ? v.toFixed(2) : v}`).join(" · ")}</td></tr>)}</tbody></table>
+              <td className="muted" style={{ fontSize: 12 }}>{Object.entries(t.record ?? {}).map(([k, v]) => `${k.replace(/_/g, " ")} ${typeof v === "number" && !Number.isInteger(v) ? v.toFixed(2) : v}`).join(" · ")}</td></tr>)}</tbody></table>
       </div>
       <div className="grid g2">
         <div className="card">

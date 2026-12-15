@@ -1,0 +1,119 @@
+# Paper bot from the PM's rules (15 Dec 2026). The engine runs `rule` (engine/botdesk/daytype.py, mode day_type);
+# `rule_text` is the PM's own words. The Prior score comes from the evening job (engine/botdesk/prior.py, config `prior`).
+# Changing this file and pushing to main saves a new version (supabase-deploy, seed job).
+slug: day-type
+owner: Prasham Jain
+rule_text: |
+  BOT 3: Day-Type Strategy
+  BASICS
+
+  1. Trade only NSE F&O stocks, intraday, on paper.
+  2. Capital is ₹10,00,000, with its own P&L.
+  3. Skip any stock on its results day.
+  4. One trade per stock per day.
+  5. No new trades after 2:00 PM. Close everything at 3:15 PM.
+  6. If the day's loss reaches ₹15,000, close everything and stop for the day.
+  7. Quantity = risk amount ÷ (entry − stop), rounded down. Maximum ₹3,00,000 per stock.
+  8. Deduct all charges, plus 0.05% slippage on each side.
+
+  EVERY EVENING: PRIOR SCORE (−3 to +4)
+  Give each stock one point per check:
+
+  1. +1 if it's in any of the Nifty 200 Momentum 30, Quality 30, Value 30, Alpha 30 or Low Vol 30 indices.
+  2. Rank those 5 indices by the average of their 3-month and 6-month returns. +1 if the stock is in one of the top 2. −1 if it's only in the bottom 2.
+  3. Rank sector indices by 3-month return minus the Nifty's 3-month return. +1 if the stock's sector is in the top 3. −1 if it's in the bottom 3.
+  4. +1 if the stock is within 10% of its 52-week high. −1 if it's more than 30% below it.
+
+  Prior = the sum of the 4 checks.
+  AT 9:45 AM: DAY TYPE (fixed for the day)
+  Nifty change = Nifty at 9:45 vs yesterday's close
+
+  * +0.3% or more = UP day
+  * −0.3% or less = DOWN day
+  * In between = NEUTRAL day
+
+  Also save the 9:45 price of the Nifty, every stock, and every sector index.
+  EVERY 5 MINUTES: TODAY SCORE (−3 to +3)
+  Move = % change from the 9:45 price.
+
+  1. Market: UP day = +1, DOWN day = −1, NEUTRAL day = 0.
+  2. Sector move − Nifty move: +0.5% or more = +1, −0.5% or less = −1, otherwise 0.
+  3. Stock move − Sector move: +0.5% or more = +1, −0.5% or less = −1, otherwise 0.
+
+  TOTAL SCORE = 2 × Today + Prior
+  UP DAY: buy only
+
+  1. Buy if the stock beats its sector by 0.5% or more, the stock is up since 9:45, and Total is +6 or more.
+  2. Total +8 or more: risk ₹5,000. Total +6 or +7: risk ₹2,500.
+  3. Maximum 5 stocks, highest Total first.
+  4. Stop is 1% below entry. Once the trade is up 1%, move the stop to entry.
+  5. If the Nifty falls below yesterday's close, sell all positions and make no new trades.
+  6. Otherwise hold until 3:15 PM.
+
+  DOWN DAY: pairs only
+
+  1. In one sector, buy the stock with the highest Total (it must beat the sector by 0.5% or more) and short the stock with the lowest Total (it must lag the sector by 0.5% or more).
+  2. Only trade the pair if the two Totals differ by 6 or more.
+  3. Put ₹2,50,000 on each side.
+  4. If the pair's combined loss reaches ₹5,000, close both sides.
+  5. If the pair's profit reaches ₹5,000 and then falls back to zero, close both sides.
+  6. Maximum 3 pairs, one per sector.
+  7. Always close both sides together.
+
+  NEUTRAL DAY: reversal
+
+  1. Buy if Prior is +2 or more, the stock lags its sector by 3% or more, and the price is at least 0.5% above the day's low.
+  2. Short if Prior is −1 or less, the stock beats its sector by 3% or more, and the price is at least 0.5% below the day's high.
+  3. Risk ₹2,500 per trade, maximum 5 stocks.
+  4. Target: exit when the gap against the sector shrinks to half of what it was at entry.
+  5. Stop is 1% from entry.
+  6. If the Nifty moves 0.5% from its 9:45 level, make no new trades.
+
+  LOG EVERY TRADE
+  Record the date, stock, side, day type, Prior, Today, Total, entry time and price, exit time and price, exit reason, and P&L after costs.
+rule:
+  schema_version: 1
+  name: Day-Type Strategy
+  mode: day_type
+  instrument: {type: equity, exchange: NSE, universe: fno_stocks, product: intraday}
+  side: both
+  regimes: [bull, neutral, bear, volatile]
+  entry: {evaluate: on_bar_close, timeframe: 5m}
+  exit: {square_off: '15:15'}
+  size: {capital_inr: 1000000, max_risk_inr: 5000, max_position_inr: 300000}
+  limits: {daily_loss_inr: 15000, per_symbol_per_day: 1, skip_results_day: true}
+  window:
+    entries: ['09:45', '14:00']
+  slippage_pct: 0.05
+  day_type:
+    base_time: '09:45'
+    day_threshold_pct: 0.3          # Nifty at 9:45 vs yesterday's close: ≥ +0.3 UP, ≤ −0.3 DOWN
+    today_band_pct: 0.5             # sector − Nifty, stock − sector: ±0.5 = ±1 point
+    today_weight: 2                 # Total = 2 × Today + Prior
+    up:
+      min_total: 6
+      min_stock_vs_sector_pct: 0.5
+      risk_tiers:                   # highest Total first
+        - {min_total: 8, risk_inr: 5000}
+        - {min_total: 6, risk_inr: 2500}
+      max_positions: 5
+      stop_pct: 1
+      breakeven_after_pct: 1
+      exit_all_below_prev_close: true
+    down:
+      min_stock_vs_sector_pct: 0.5
+      min_total_gap: 6
+      notional_per_side_inr: 250000
+      pair_stop_inr: 5000
+      pair_profit_lock_inr: 5000
+      max_pairs: 3
+    neutral:
+      long_min_prior: 2
+      short_max_prior: -1
+      min_gap_pct: 3
+      min_off_extreme_pct: 0.5
+      risk_inr: 2500
+      max_positions: 5
+      stop_pct: 1
+      target_gap_fraction: 0.5
+      nifty_band_pct: 0.5

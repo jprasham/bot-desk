@@ -128,6 +128,7 @@ access:
 github:
   repo: jprasham/bot-desk
   engine_workflow: engine-session.yml
+  prior_workflow: prior-score.yml
   ref: main
 
 supabase:
@@ -253,3 +254,28 @@ engine:
   last_price_flush_seconds: 10
   pnl_point_seconds: 60
   tape_events_kept: 50
+
+# BOT 3 (Day-Type): evening Prior score per F&O stock (engine/botdesk/prior.py, workflow prior-score.yml).
+prior:
+  factor_indices:                  # check 1 + 2; csv: tried in order, first that lists stocks wins
+    - { symbol: NSE:NIFTY200MOMENTM30-INDEX, csv: [https://www.niftyindices.com/IndexConstituent/ind_nifty200Momentum30_list.csv] }
+    - { symbol: NSE:NIFTY200QUALTY30-INDEX,  csv: [https://www.niftyindices.com/IndexConstituent/ind_nifty200Quality30_list.csv,
+                                                   https://www.niftyindices.com/IndexConstituent/ind_nifty200quality30_list.csv] }
+    - { symbol: NSE:NIFTY200VALUE30-INDEX,   csv: [https://www.niftyindices.com/IndexConstituent/ind_nifty200Value30_list.csv] }
+    - { symbol: NSE:NIFTY200ALPHA30-INDEX,   csv: [https://www.niftyindices.com/IndexConstituent/ind_nifty200alpha30_list.csv,
+                                                   https://www.niftyindices.com/IndexConstituent/ind_nifty200Alpha30_list.csv] }
+    # "Low Vol 30": NSE has no Nifty200 Low Volatility 30 — the Nifty100 one is the 30-stock low-vol index
+    - { symbol: NSE:NIFTY100LOWVOL30-INDEX,  csv: [https://www.niftyindices.com/IndexConstituent/ind_Nifty100LowVolatility30list.csv,
+                                                   https://www.niftyindices.com/IndexConstituent/ind_nifty100lowvolatility30list.csv,
+                                                   https://www.niftyindices.com/IndexConstituent/ind_nifty100LowVolatility30_list.csv] }
+  sessions: { m3: 63, m6: 126, year: 252 }   # 3 months / 6 months / 52 weeks, in trading sessions
+  factor_top_bottom: 2
+  sector_top_bottom: 3              # sector indices = reference.sector_indices (the stock's sector as the bots use it)
+  near_high_pct: 10                 # +1 within 10% of the 52-week high
+  far_from_high_pct: 30             # −1 more than 30% below it
+  min_sessions_for_high: 200        # fewer daily bars (recent listing) -> 0 on that check
+  history_calendar_days: 365
+  calls_headroom_per_min: 15        # Fyers data calls/min left for a live session running alongside (~7 min for ~260 symbols)
+  daily_final_after_ist: "15:45"    # a daily candle counts once the session is over
+  max_age_days: 4                   # the engine refuses a Prior older than this (covers weekend + one holiday)
+

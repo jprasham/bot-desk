@@ -50,6 +50,8 @@ class BotState:
     paused_for_day: bool = False
     entries_by_symbol: dict = field(default_factory=dict)
     last_stop_at: dict = field(default_factory=dict)   # underlying -> epoch
+    day: dict = field(default_factory=dict)            # strategy-mode state for the day (Day-Type: type, 9:45 prices, blocks)
+    day: dict = field(default_factory=dict)            # strategy-mode state for the day (Day-Type: type, 9:45 prices, blocks)
 
 
 @dataclass

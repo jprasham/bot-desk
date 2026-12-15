@@ -17,6 +17,7 @@ class MemoryStore:
         self.sector = sector_map or {}
         self.ban = ban_list
         self.results = results
+        self.priors: dict[str, dict] = {}          # as_of -> {symbol: {"prior": n, "detail": {...}}}
         self.trades: list = []
         self.positions: dict[tuple, dict] = {}
         self.bot_states: dict[str, dict] = {}
@@ -39,6 +40,10 @@ class MemoryStore:
     def load_fno_underlyings(self, day):
         return sorted({r["underlying"] for r in self.instruments if r["type"] == "future" and r.get("exchange", "NSE") == "NSE"})
     def load_results_today(self, day): return self.results
+    def load_prior(self, day):
+        """{as_of, scores: {symbol: {prior, detail}}} of the latest Prior before day, or None."""
+        days = sorted(d for d in self.priors if d < day)
+        return {"as_of": days[-1], "scores": self.priors[days[-1]]} if days else None
     def load_sector_map(self): return dict(self.sector)
     def load_ban_list(self, day): return self.ban
     def realized_since(self, week_start, month_start): return dict(self.past_pnl)
@@ -157,6 +162,14 @@ class SupabaseStore:
         if not ok:
             return None
         return {r["symbol"] for r in self._select("results_calendar", {"select": "symbol", "day": f"eq.{day}"})}
+
+    def load_prior(self, day):
+        last = self._select("prior_runs", {"select": "as_of", "as_of": f"lt.{day}", "order": "as_of.desc", "limit": "1"})
+        if not last:
+            return None
+        as_of = last[0]["as_of"]
+        rows = self._select("prior_scores", {"select": "symbol,prior,detail", "as_of": f"eq.{as_of}", "limit": "2000"})
+        return {"as_of": as_of, "scores": {r["symbol"]: {"prior": r["prior"], "detail": r.get("detail")} for r in rows}}
 
     def load_ban_list(self, day):
         ok = self._select("reference_loads", {"session_day": f"eq.{day}", "item": "eq.ban_list", "ok": "eq.true", "limit": "1"})

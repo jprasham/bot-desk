@@ -77,6 +77,8 @@ function botStatus(live: Live, s: Strategy): { text: string; col: string; offTod
   }
   if (fresh && st?.status === "paused") return { text: `Paused${st.status_reason ? ` · ${st.status_reason}` : ""}`, col: "var(--warn)" };
   if (r.window && !(r.window.entries[0] <= now && now < r.window.entries[1])) return { text: "Window closed", col: "var(--muted)" };
+  // Day-Type (BOT 3): the day type it fixed at 9:45, and any stop for the day ("UP day · Nifty +0.42% at 09:45")
+  if ((r as { mode?: string }).mode === "day_type" && fresh && st?.status_reason) return { text: `Scanning · ${st.status_reason}`, col: "var(--up)" };
   return { text: "Scanning", col: "var(--up)" };
 }
 

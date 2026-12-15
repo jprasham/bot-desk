@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 from botdesk.broker import Fill, Order, PaperBroker
 from botdesk.contracts import Contract, Resolver
+from botdesk.daytype import DayType
 from botdesk.evaluator import Evaluator, at_entry_nodes, value_key
 from botdesk.indicators import Indicators, bs_delta, implied_vol
 from botdesk.market import Market, hhmm_to_secs, ist_day_start
@@ -120,6 +121,7 @@ class Engine:
         self.last_qualified: dict = {}
         self.last_summary: dict = {}
         self.last_check_minute = 0
+        self.daytype: dict[str, DayType] = {}      # bots with rule.mode day_type (BOT 3)
 
     # ================================================================== setup
     def start(self, now: int) -> None:
@@ -155,6 +157,9 @@ class Engine:
             if not bot.enabled:
                 bot.state.status = "off"
             self.bots[bot.id] = bot
+            if bot.rule.get("mode") == "day_type":
+                self.daytype[bot.id] = DayType(self, bot)
+                self.daytype[bot.id].start()
         self._restore_positions()
         self.past = self.store.realized_since(*self._week_month_start())
         self._apply_period_ladder()
@@ -163,7 +168,7 @@ class Engine:
 
     def reload(self, now: int) -> None:
         """Re-read bots, positions and state from the store (after an earlier run hands over). Market data is kept."""
-        self.bots, self.groups, self.last_eval_state, self.last_qualified = {}, {}, {}, {}
+        self.bots, self.groups, self.last_eval_state, self.last_qualified, self.daytype = {}, {}, {}, {}, {}
         self.start(now)
 
     def _week_month_start(self):
@@ -231,7 +236,8 @@ class Engine:
                           costs=float(det.get("costs") or 0.0), signal_id=det.get("signal_id"))
                 self.groups[gid] = g
             g.legs[p["symbol"]] = {"qty": int(p["qty"]), "avg": float(p["avg_price"]), "segment": det.get("segment"),
-                                   "exchange": det.get("exchange", "NSE"), "lot_size": det.get("lot_size", 1), "open": True}
+                                   "exchange": det.get("exchange", "NSE"), "lot_size": det.get("lot_size", 1), "open": True,
+                                   "costs": float(det.get("leg_costs") or 0.0)}
             if det.get("contract"):
                 self.contract_info[p["symbol"]] = Contract(**det["contract"])
 
@@ -251,6 +257,8 @@ class Engine:
                 c = self.contract_info.get(next(iter(g.legs)))
                 if c:
                     syms.add(c.spot)
+        for dt in self.daytype.values():
+            syms |= dt.symbols()
         refs = self.cfg["fyers"]["index_symbols"]
         for b in self.bots.values():
             for r in _refs(b.rule):
@@ -350,6 +358,8 @@ class Engine:
         if self.closed_bars:
             self._on_bars_closed(now)
         self._check_time_exits()
+        for dt in self.daytype.values():
+            dt.on_timer()
         self._ladder()
         self._feed_watch(now)
         if now - self.timers["heartbeat"] >= e["heartbeat_seconds"]:
@@ -456,6 +466,9 @@ class Engine:
         return side, rank
 
     def _scan(self, bot: Bot) -> None:
+        if bot.id in self.daytype:
+            self.daytype[bot.id].scan()
+            return
         if not self._can_scan(bot):
             return
         hits = []
@@ -671,6 +684,7 @@ class Engine:
             return
         g.costs += cost
         leg = g.legs[o.symbol]
+        leg["costs"] = leg.get("costs", 0.0) + cost
         if tag["kind"] == "entry":
             leg.update(qty=signed, avg=f.price, open=True)
             self._save_position(g, o.symbol)
@@ -691,7 +705,10 @@ class Engine:
         self.groups.pop(g.id, None)
         if not bot:
             return
-        self._log_trade(g, bot, gross)
+        if bot.id in self.daytype:
+            self.daytype[bot.id].log_trade(g)
+        else:
+            self._log_trade(g, bot, gross)
         st = bot.state
         st.consecutive_losses = st.consecutive_losses + 1 if gross < 0 else 0
         if g.exiting == "stop":
@@ -735,7 +752,8 @@ class Engine:
             "detail": {"group": g.id, "underlying": g.underlying, "side": g.side, "entry_ts": g.entry_ts, "entry_day": g.entry_day,
                        "segment": leg["segment"], "exchange": leg["exchange"], "lot_size": leg["lot_size"],
                        "best_pnl_pct": g.best_pnl_pct, "contract": asdict(c) if c else None,
-                       "entry_values": g.entry_values, "record": g.record, "costs": g.costs, "signal_id": g.signal_id}})
+                       "entry_values": g.entry_values, "record": g.record, "costs": g.costs, "signal_id": g.signal_id,
+                       "leg_costs": leg.get("costs", 0.0)}})
 
     # ================================================================== exits
     def _group_pnl(self, g: Group) -> tuple[float, float] | None:
@@ -756,6 +774,9 @@ class Engine:
                 continue
             bot = self.bots.get(g.bot_id)
             if not bot:
+                continue
+            if bot.id in self.daytype:
+                self.daytype[bot.id].check_exit(g)
                 continue
             r = self._group_pnl(g)
             if r is None:

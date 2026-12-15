@@ -23,6 +23,18 @@ export interface Rule {
   window: { entries: [string, string] };
   slippage_pct?: number | null;
   defaults_applied?: string[]; questions?: string[];
+  mode?: "day_type"; day_type?: DayTypeParams;
+}
+
+/** BOT 3 (rule.mode day_type) — the engine module engine/botdesk/daytype.py reads these. */
+export interface DayTypeParams {
+  base_time: string; day_threshold_pct: number; today_band_pct: number; today_weight: number;
+  up: { min_total: number; min_stock_vs_sector_pct: number; risk_tiers: { min_total: number; risk_inr: number }[];
+        max_positions: number; stop_pct: number; breakeven_after_pct: number; exit_all_below_prev_close: boolean };
+  down: { min_stock_vs_sector_pct: number; min_total_gap: number; notional_per_side_inr: number; pair_stop_inr: number;
+          pair_profit_lock_inr: number; max_pairs: number };
+  neutral: { long_min_prior: number; short_max_prior: number; min_gap_pct: number; min_off_extreme_pct: number; risk_inr: number;
+             max_positions: number; stop_pct: number; target_gap_fraction: number; nifty_band_pct: number };
 }
 
 /** What the checks may know about today's market. Every method may return null = "not loaded" -> amber, never a guess. */
@@ -66,6 +78,7 @@ export function checkRule(rule: Rule, ruleText: string, cfg: DeskConfig, uni: Un
     for (const e of (validateSchema.errors ?? []) as ErrorObject[]) red("schema", e.instancePath || "/", `${e.instancePath || "rule"} ${e.message}`);
     return finish(f);
   }
+  if (rule.mode === "day_type") return checkDayType(rule, ruleText, cfg, uni, f);
   const t = rule.instrument.type, ex = rule.instrument.exchange;
   const typed = numbersInText(ruleText);
   const defaults = new Set(rule.defaults_applied ?? []);
@@ -256,6 +269,75 @@ function checkRisk(rule: Rule, uni: Universe, red: (c: string, p: string, m: str
   }
   if (over.length) red("risk_cap", "/exit/stop_pct", `stop × size exceeds ₹${cap.toLocaleString("en-IN")} for ${over.join(", ")}`);
   if (unknown.length) amber("risk_unverified", "/exit/stop_pct", `couldn't price ${unknown.join(", ")} — risk cap not verified`);
+}
+
+/** A day_type rule: fixed shape (F&O stocks, cash, intraday, long+short), so the checks are: every number is the
+ *  PM's own, risk amounts fit max risk, the window closes before square-off, and today's F&O list exists. */
+function checkDayType(rule: Rule, text: string, cfg: DeskConfig, uni: Universe, f: Finding[]): CheckResult {
+  const red = (code: string, path: string, message: string) => f.push({ level: "red", code, path, message });
+  const amber = (code: string, path: string, message: string) => f.push({ level: "amber", code, path, message });
+  const d = rule.day_type!, ins = rule.instrument, x = rule.exit, sz = rule.size;
+  const typed = numbersInText(text);
+  if (ins.type !== "equity" || ins.exchange !== "NSE" || ins.universe !== "fno_stocks" || ins.product !== "intraday")
+    red("day_type_instrument", "/instrument", "the Day-Type strategy trades NSE F&O stocks in cash, intraday");
+  if (rule.side !== "both") red("day_type_side", "/side", "the Day-Type strategy buys and shorts — side 'both'");
+  if (rule.entry.condition || rule.entry.short_condition) red("day_type_entry", "/entry", "entries come from day_type, not entry conditions");
+  if (x.condition || x.stop_pct || x.stop_inr || x.target_pct || x.trailing_stop_pct)
+    red("day_type_exit", "/exit", "stops and targets live in day_type; exit holds only the square-off");
+  if (!x.square_off) red("square_off_missing", "/exit/square_off", "intraday positions need a square-off time");
+
+  const nums: [string, number][] = [
+    ["/day_type/day_threshold_pct", d.day_threshold_pct], ["/day_type/today_band_pct", d.today_band_pct], ["/day_type/today_weight", d.today_weight],
+    ["/day_type/up/min_total", d.up.min_total], ["/day_type/up/min_stock_vs_sector_pct", d.up.min_stock_vs_sector_pct],
+    ...d.up.risk_tiers.flatMap((t, i): [string, number][] => [[`/day_type/up/risk_tiers/${i}/min_total`, t.min_total], [`/day_type/up/risk_tiers/${i}/risk_inr`, t.risk_inr]]),
+    ["/day_type/up/max_positions", d.up.max_positions], ["/day_type/up/stop_pct", d.up.stop_pct], ["/day_type/up/breakeven_after_pct", d.up.breakeven_after_pct],
+    ["/day_type/down/min_stock_vs_sector_pct", d.down.min_stock_vs_sector_pct], ["/day_type/down/min_total_gap", d.down.min_total_gap],
+    ["/day_type/down/notional_per_side_inr", d.down.notional_per_side_inr], ["/day_type/down/pair_stop_inr", d.down.pair_stop_inr],
+    ["/day_type/down/pair_profit_lock_inr", d.down.pair_profit_lock_inr], ["/day_type/down/max_pairs", d.down.max_pairs],
+    ["/day_type/neutral/long_min_prior", d.neutral.long_min_prior], ["/day_type/neutral/short_max_prior", d.neutral.short_max_prior],
+    ["/day_type/neutral/min_gap_pct", d.neutral.min_gap_pct], ["/day_type/neutral/min_off_extreme_pct", d.neutral.min_off_extreme_pct],
+    ["/day_type/neutral/risk_inr", d.neutral.risk_inr], ["/day_type/neutral/max_positions", d.neutral.max_positions],
+    ["/day_type/neutral/stop_pct", d.neutral.stop_pct], ["/day_type/neutral/nifty_band_pct", d.neutral.nifty_band_pct],
+    ["/size/capital_inr", sz.capital_inr ?? 0], ["/size/max_risk_inr", sz.max_risk_inr],
+    ...(sz.max_position_inr ? [["/size/max_position_inr", sz.max_position_inr] as [string, number]] : []),
+    ...Object.entries(rule.limits).filter(([, v]) => typeof v === "number").map(([k, v]): [string, number] => [`/limits/${k}`, v as number]),
+    ...(rule.slippage_pct != null ? [["/slippage_pct", rule.slippage_pct] as [string, number]] : []),
+  ];
+  for (const [path, n] of nums) if (!inText(n, typed)) red("number_not_typed", path, `${path.split("/").pop()} = ${n} isn't in your text`);
+  // "half" is how a PM writes 0.5 for the target
+  if (!inText(d.neutral.target_gap_fraction, typed) && !(d.neutral.target_gap_fraction === 0.5 && /\bhalf\b/i.test(text)))
+    red("number_not_typed", "/day_type/neutral/target_gap_fraction", `target_gap_fraction = ${d.neutral.target_gap_fraction} isn't in your text`);
+  for (const [path, at] of [["/day_type/base_time", d.base_time], ["/window/entries", rule.window.entries[1]], ["/exit/square_off", x.square_off ?? ""]] as [string, string][]) {
+    const [h, m] = at.split(":").map(Number);
+    const mm = String(m).padStart(2, "0");
+    if (at && !new RegExp(`\\b0?${h}[:.]${mm}\\b|\\b${h > 12 ? h - 12 : h}[:.]${mm}\\b`).test(text))
+      red("number_not_typed", path, `the time ${at} isn't in your text`);
+  }
+
+  if (!sz.capital_inr) red("no_capital", "/size/capital_inr", "set the capital for this strategy");
+  for (const [path, r] of [...d.up.risk_tiers.map((t, i) => [`/day_type/up/risk_tiers/${i}/risk_inr`, t.risk_inr] as [string, number]),
+                           ["/day_type/neutral/risk_inr", d.neutral.risk_inr], ["/day_type/down/pair_stop_inr", d.down.pair_stop_inr]] as [string, number][])
+    if (r > sz.max_risk_inr) red("risk_cap", path, `₹${r} is above max risk ₹${sz.max_risk_inr}`);
+  const tiers = d.up.risk_tiers.map((t) => t.min_total);
+  if (tiers.some((v, i) => i > 0 && v >= tiers[i - 1])) red("risk_tiers_order", "/day_type/up/risk_tiers", "list risk tiers from the highest Total down");
+  if (Math.min(...tiers) > d.up.min_total) red("risk_tiers_gap", "/day_type/up/risk_tiers", "no risk tier for the lowest Total that can buy");
+
+  const [w0, w1] = rule.window.entries;
+  if (toMin(w0) >= toMin(w1)) red("window_order", "/window/entries", "entry window starts after it ends");
+  if (toMin(w0) < toMin(cfg.session.market_open) || toMin(w1) > toMin(cfg.session.market_close))
+    red("window_hours", "/window/entries", `entry window must sit inside ${cfg.session.market_open}–${cfg.session.market_close}`);
+  if (toMin(w0) < toMin(d.base_time)) red("window_before_base", "/window/entries", `entries can't start before the ${d.base_time} day type`);
+  if (x.square_off && toMin(w1) >= toMin(x.square_off)) red("window_after_square_off", "/window/entries", `entries close at ${w1}, not before square-off ${x.square_off}`);
+
+  const n = uni.fnoStockCount();
+  if (n === null) amber("universe_unverified", "/instrument/universe", "couldn't count today's F&O stocks — reference data not loaded");
+  else if (n === 0) red("not_in_universe", "/instrument/universe", "today's F&O list is empty");
+  for (const reg of rule.regimes) {
+    const sides = cfg.regimes[reg]?.sides ?? [];
+    if (!(sides.includes("long") && sides.includes("short")))
+      amber("regime_side", "/regimes", `in a ${reg} regime the desk allows only ${sides.join("/")} — no pairs, and no ${sides.includes("long") ? "shorts" : "buys"}`);
+  }
+  return finish(f);
 }
 
 function finish(findings: Finding[]): CheckResult {

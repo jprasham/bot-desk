@@ -24,7 +24,7 @@ from pathlib import Path
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from botdesk import config  # noqa: E402
+from botdesk import config, prior  # noqa: E402
 from botdesk.engine import TICK_FIELDS, Engine  # noqa: E402
 from botdesk.feed import FyersFeed, map_fields  # noqa: E402
 from botdesk.fyers.auth import Credentials, get_access_token  # noqa: E402
@@ -78,7 +78,7 @@ def warm_5m(fy, eng: Engine, cfg: dict, day: str) -> None:
     want = set()
     for b in eng.bots.values():
         text = str(b.rule)
-        if "rel_volume_session" in text or "chg_since" in text:
+        if "rel_volume_session" in text or "chg_since" in text or b.rule.get("mode") == "day_type":
             want |= {s for t in b.targets for s in [t.spot, *(c.symbol for c in t.contracts)]} & eng.polled
     if not want:
         return
@@ -151,6 +151,25 @@ def upload_ticks(cfg: dict, key: str, day: str, run: str, ticks: list) -> None:
     url = f"{cfg['supabase']['url']}/storage/v1/object/ticks/{day}/{run}.csv.gz"
     r = requests.post(url, data=buf.getvalue(), headers={**auth_headers(key), "Content-Type": "application/gzip", "x-upsert": "true"}, timeout=120)
     log(f"ticks upload {len(ticks)} rows: HTTP {r.status_code}")
+
+
+def ensure_prior(cfg: dict, store, fy, day: str, beat) -> None:
+    """BOT 3 needs last session's Prior score. The evening job makes it; if that didn't run, make it now."""
+    try:
+        if not any((s["rule"] or {}).get("mode") == "day_type" and s["enabled"] for s in store.load_strategies(day)):
+            return
+        p = store.load_prior(day)
+        prev = datetime.fromisoformat(day).date() - timedelta(days=1)
+        while prev.weekday() >= 5:
+            prev -= timedelta(days=1)
+        if p and p["as_of"] >= prev.isoformat():
+            return
+        log(f"Prior score missing for the last session (latest: {p['as_of'] if p else 'none'}) — computing it now")
+        out = prior.run(cfg, store, fy, log, beat)
+        event(store, "system", f"Day-Type Prior scores computed in the morning run (as of {out['as_of']}, {out['stocks']} stocks)")
+    except Exception as e:
+        log(f"Prior score failed: {e}")
+        event(store, "system", f"Day-Type Prior score failed: {e}"[:500], "error")
 
 
 def pick_run(cfg: dict, day: str, now: float, max_wait: float) -> str | None:
@@ -266,6 +285,7 @@ def main() -> int:
     if args.run == "am":
         ReferenceLoader(cfg, store, fy, day, log).run()
         beat()
+        ensure_prior(cfg, store, fy, day, beat)
 
     feed = FyersFeed(creds.client_id, toks.access_token, cfg["feed_fields"], log)
 

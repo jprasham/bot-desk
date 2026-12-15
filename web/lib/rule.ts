@@ -57,6 +57,29 @@ export function entryLines(e: Any, side: string): [string, string][] {
   return out;
 }
 
+/** BOT 3 (rule.mode day_type): its rules in plain words, from the numbers the engine runs. */
+export function dayTypeLines(d: Any, size: Any): [string, string][] {
+  const r = (n: unknown) => `₹${Number(n).toLocaleString("en-IN")}`;
+  const sg = (n: number) => (n > 0 ? `+${n}` : `${n}`.replace("-", "−"));
+  const u = d.up as Any, dn = d.down as Any, n = d.neutral as Any;
+  const tiers = (u.risk_tiers as Any[]).map((t) => `${r(t.risk_inr)} at Total ${sg(t.min_total as number)}+`).join(", ");
+  return [
+    ["Day type", `Nifty at ${d.base_time} vs yesterday's close: ≥ +${d.day_threshold_pct}% UP · ≤ −${d.day_threshold_pct}% DOWN · otherwise NEUTRAL (fixed for the day)`],
+    ["Score", `Total = ${d.today_weight} × Today + Prior (evening, −3 to +4) · Today = market (UP +1, DOWN −1) + sector vs Nifty + stock vs sector (±${d.today_band_pct}% = ±1), moves from ${d.base_time}`],
+    ["UP day", `buy if the stock beats its sector by ${u.min_stock_vs_sector_pct}%+, is up since ${d.base_time} and Total is ${sg(u.min_total as number)}+ · risk ${tiers} · ` +
+      `max ${u.max_positions}, highest Total first · stop ${u.stop_pct}%, moved to entry once up ${u.breakeven_after_pct}%` +
+      (u.exit_all_below_prev_close ? " · Nifty below yesterday's close: sell all, no new trades" : "")],
+    ["DOWN day", `pairs in one sector: long the highest Total (beats sector by ${dn.min_stock_vs_sector_pct}%+), short the lowest (lags by ${dn.min_stock_vs_sector_pct}%+), ` +
+      `Totals ${dn.min_total_gap}+ apart · ${r(dn.notional_per_side_inr)} a side · close both at −${r(dn.pair_stop_inr)}, or at ₹0 after +${r(dn.pair_profit_lock_inr)} · ` +
+      `max ${dn.max_pairs} pairs, one per sector`],
+    ["NEUTRAL day", `buy Prior ${sg(n.long_min_prior as number)}+ lagging its sector by ${n.min_gap_pct}%+ and ${n.min_off_extreme_pct}%+ off the day's low · ` +
+      `short Prior ${sg(n.short_max_prior as number)} or less beating it by ${n.min_gap_pct}%+ and ${n.min_off_extreme_pct}%+ off the day's high · risk ${r(n.risk_inr)}, max ${n.max_positions} · ` +
+      `stop ${n.stop_pct}% · target: the gap to the sector shrinks to ${Number(n.target_gap_fraction) === 0.5 ? "half" : `${Number(n.target_gap_fraction) * 100}%`} · ` +
+      `Nifty ±${n.nifty_band_pct}% from ${d.base_time}: no new trades`],
+    ["Size", `qty = risk ÷ (entry − stop), rounded down · max ${r(size.max_position_inr)} per stock`],
+  ];
+}
+
 export function sizeSummary(z: Any, stopPct?: unknown): string {
   const r = (n: unknown) => `₹${Number(n).toLocaleString("en-IN")}`;
   if (z.risk_per_trade_inr) return `risk ${r(z.risk_per_trade_inr)} per trade → qty = ${r(z.risk_per_trade_inr)} ÷ (${stopPct ?? "?"}% stop)` +
