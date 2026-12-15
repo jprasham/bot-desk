@@ -332,11 +332,8 @@ function checkDayType(rule: Rule, text: string, cfg: DeskConfig, uni: Universe, 
   const n = uni.fnoStockCount();
   if (n === null) amber("universe_unverified", "/instrument/universe", "couldn't count today's F&O stocks — reference data not loaded");
   else if (n === 0) red("not_in_universe", "/instrument/universe", "today's F&O list is empty");
-  for (const reg of rule.regimes) {
-    const sides = cfg.regimes[reg]?.sides ?? [];
-    if (!(sides.includes("long") && sides.includes("short")))
-      amber("regime_side", "/regimes", `in a ${reg} regime the desk allows only ${sides.join("/")} — no pairs, and no ${sides.includes("long") ? "shorts" : "buys"}`);
-  }
+  // like any two-sided bot, the PM's regime decides which sides are open on the day (Bull: buys only — no pairs)
+  for (const reg of rule.regimes) if (!(cfg.regimes[reg]?.sides ?? []).length) red("regime_side", "/regimes", `no trades are allowed in a ${reg} regime`);
   return finish(f);
 }
 
