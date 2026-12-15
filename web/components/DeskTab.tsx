@@ -14,10 +14,22 @@ const istNow = () => {
 };
 const dayLabel = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "UTC" });
 
+/** Does this bot (or, for "desk", any bot shown) hold an open position right now? */
+const hasOpen = (live: Live, bot: string) => {
+  const ids = bot === "desk" ? new Set(activeBots(live).map((s) => s.id)) : new Set([bot]);
+  return live.positions.some((p) => ids.has(p.strategy_id) && Number(p.qty) !== 0);
+};
+
+/** Today: the engine's latest mark while trades are open; otherwise today's closed trades from the trade log.
+ *  (A stopped or cancelled run leaves its last mark behind; it must not count once nothing is open.) */
 export function botPnl(live: Live, bot: string): { now: number | null; series: number[] } {
   const pts = live.pnl.filter((p) => p.bot === bot);
   const series = pts.map((p) => Number(p.realized) + Number(p.unrealized));
-  return { now: series.length ? series[series.length - 1] : null, series };
+  if (hasOpen(live, bot) && series.length) return { now: series[series.length - 1], series };
+  const day = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+  const ids = bot === "desk" ? new Set(activeBots(live).map((s) => s.id)) : new Set([bot]);
+  const closed = live.trades.filter((t) => t.session_day === day && ids.has(t.strategy_id));
+  return { now: closed.reduce((a, t) => a + t.net_pnl, 0), series };
 }
 
 /** Since the bot started: every closed trade (net of costs) plus what is open now. */
@@ -25,7 +37,8 @@ export function overallPnl(live: Live, bot: string | null): number {
   const keep = bot ? new Set([bot]) : new Set(activeBots(live).map((s) => s.id));
   const closed = live.trades.filter((t) => keep.has(t.strategy_id)).reduce((a, t) => a + t.net_pnl, 0);
   const pts = live.pnl.filter((p) => p.bot === (bot ?? "desk"));
-  return closed + (pts.length ? Number(pts[pts.length - 1].unrealized) : 0);
+  const open = hasOpen(live, bot ?? "desk") && pts.length ? Number(pts[pts.length - 1].unrealized) : 0;
+  return closed + open;
 }
 
 /** Capital of the bots that are on, and the desk daily loss cap (config: sum of those bots' daily limits, or fixed ₹). */

@@ -12,6 +12,7 @@ import argparse
 import gzip
 import io
 import os
+import signal
 import sys
 import tempfile
 import threading
@@ -217,6 +218,25 @@ def main() -> int:
         return 0
     run_key = {"session_day": f"eq.{day}", "run_name": f"eq.{args.run}"}
 
+    def release():
+        """Cancelled by hand: make the run look stale so the next trigger takes over at once (not 'finished',
+        which would stop any trigger from running it today)."""
+        try:
+            store._req("PATCH", "engine_runs", params=run_key, body={"heartbeat_at": "1970-01-01T00:00:00+00:00"},
+                       prefer="return=minimal")
+        except Exception as e:
+            log(f"(run release not stored: {e})")
+
+    cancelled = []
+
+    def on_cancel(signum, frame):
+        # GitHub's Cancel sends SIGINT, then SIGTERM a few seconds later, then kills the job
+        if not cancelled:
+            cancelled.append(signum)
+            raise KeyboardInterrupt
+    signal.signal(signal.SIGINT, on_cancel)
+    signal.signal(signal.SIGTERM, on_cancel)
+
     def beat(finished: bool = False):
         body = {"heartbeat_at": datetime.now(timezone.utc).isoformat()}
         if finished:
@@ -313,13 +333,18 @@ def main() -> int:
                 event(store, "feed", msg, "error")
                 break
         clean = True
+    except KeyboardInterrupt:
+        log("cancelled — run released so the next trigger can start now")
     finally:
+        if cancelled:
+            release()                                  # first: the job is killed seconds after the cancel
         poller.stop.set()
         feed.close()
         guarded(eng.shutdown)
-        upload_ticks(cfg, key, day, args.run, eng.tick_log)
-        # Only a clean exit closes the run; after a crash the heartbeat goes stale and a backup trigger takes over.
-        beat(finished=clean)
+        if not cancelled:
+            upload_ticks(cfg, key, day, args.run, eng.tick_log)
+            # Only a clean exit closes the run; after a crash the heartbeat goes stale and a backup trigger takes over.
+            beat(finished=clean)
     return 0
 
 
