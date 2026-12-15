@@ -23,6 +23,8 @@ export interface Live {
 /** Bots shown anywhere on the desk: everything except retired (archived) ones. */
 export const activeBots = (l: Pick<Live, "strategies">) => l.strategies.filter((s) => s.stage !== "retired");
 export const ownerOf = (s: Strategy) => s.owner_name ?? s.created_by_email ?? "—";
+/** "BOT 1: Reversal" — numbered in the order bots were created (archived bots don't take a number). */
+export const botLabel = (l: Pick<Live, "strategies">, s: Strategy) => `BOT ${activeBots(l).findIndex((x) => x.id === s.id) + 1}: ${s.name}`;
 
 const todayIst = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 

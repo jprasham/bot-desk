@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { activeBots, type Live, type Strategy } from "@/lib/live";
+import { activeBots, botLabel, type Live, type Strategy } from "@/lib/live";
 import { hhmm, inr, tone } from "@/lib/rule";
 import { desk, supabase } from "@/lib/supabase";
 import { Spark } from "./Spark";
@@ -110,7 +110,8 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
   const statuses = Object.fromEntries(bots.map((s) => [s.id, botStatus(live, s)]));
   const offToday = bots.filter((s) => statuses[s.id].offToday);
   const shown = new Set(bots.map((b) => b.id));                          // archived bots' history stays off the desk
-  const tape = live.events.filter((e) => (!e.strategy_id || shown.has(e.strategy_id)) &&
+  const dayStart = new Date(`${day}T00:00:00+05:30`).toISOString();
+  const tape = live.events.filter((e) => e.ts >= dayStart && (!e.strategy_id || shown.has(e.strategy_id)) &&
     (e.kind === "exit" || (e.kind === "entry" && !e.message.endsWith(" filled")))).slice(0, 12);
   const suspended = c ? !c.trade_today : false;
 
@@ -165,7 +166,7 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
           return (
             <div key={s.id} className="card bot" onClick={() => openBot(s.id)}>
               <div className="row" style={{ justifyContent: "space-between", flexWrap: "nowrap" }}>
-                <div className="name">{s.name}</div>
+                <div className="name">{botLabel(live, s)}</div>
                 {isPm && <button className={`mini ${s.enabled ? "" : "go"}`} onClick={(e) => { e.stopPropagation(); setBot(s, !s.enabled); }}>
                   {s.enabled ? "Suspend" : "Resume"}</button>}
               </div>

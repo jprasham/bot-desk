@@ -250,6 +250,6 @@ engine:
   history_days_1d: 400
   control_poll_seconds: 1
   heartbeat_seconds: 5
-  last_price_flush_seconds: 30
+  last_price_flush_seconds: 10
   pnl_point_seconds: 60
   tape_events_kept: 50

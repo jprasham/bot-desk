@@ -1,6 +1,6 @@
 "use client";
 import { Fragment, useEffect, useState } from "react";
-import { activeBots, type Live, ownerOf } from "@/lib/live";
+import { activeBots, botLabel, type Live, ownerOf, type Position } from "@/lib/live";
 import { entryLines, exitSummary, hhmm, inr, instrumentSummary, sizeSummary, tone } from "@/lib/rule";
 import { desk, supabase } from "@/lib/supabase";
 import { botPnl } from "./DeskTab";
@@ -12,6 +12,46 @@ interface Trade { session_day: string; symbol: string; side: string; qty: number
   exit_ts: string | null; exit_price: number | null; exit_reason: string | null; costs: number; net_pnl: number; record: Record<string, number> | null }
 interface Stage { from_stage: string | null; to_stage: string; reason: string; changed_at: string; changed_by_email: string | null }
 interface VersionRow { version: number; check_status: string; effective_from: string; created_at: string; rule_text: string; created_by_email: string | null; owner_name: string | null }
+
+/** Open positions of one bot, marked to the engine's last traded prices (refreshed every few seconds). */
+function OpenPositions({ live, id, stopPct }: { live: Live; id: string; stopPct?: number }) {
+  const pos = live.positions.filter((p) => p.strategy_id === id && Number(p.qty) !== 0);
+  const [px, setPx] = useState<Record<string, { ltp: number; ts: string }>>({});
+  const syms = pos.map((p) => p.symbol).sort().join(",");
+  useEffect(() => {
+    if (!syms) return;
+    let stop = false;
+    const load = () => supabase.from("last_prices").select("symbol,ltp,ts").in("symbol", syms.split(",")).then(({ data }) => {
+      if (!stop) setPx(Object.fromEntries(((data ?? []) as { symbol: string; ltp: number; ts: string }[]).map((r) => [r.symbol, { ltp: Number(r.ltp), ts: r.ts }])));
+    });
+    load();
+    const t = setInterval(load, 5_000);
+    return () => { stop = true; clearInterval(t); };
+  }, [syms]);
+  const rows = pos.map((p: Position) => {
+    const qty = Number(p.qty), avg = Number(p.avg_price), last = px[p.symbol]?.ltp;
+    const pnl = last != null ? (last - avg) * qty : null;
+    const stopPx = stopPct ? avg * (qty > 0 ? 1 - stopPct / 100 : 1 + stopPct / 100) : null;
+    return { p, qty, avg, last, pnl, pct: pnl != null ? (pnl / Math.abs(avg * qty)) * 100 : null, stopPx, ts: px[p.symbol]?.ts };
+  });
+  const total = rows.reduce((a, r) => a + (r.pnl ?? 0), 0);
+  return (
+    <div className="card">
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <h3 style={{ margin: 0 }}>Open positions</h3>
+        {rows.length > 0 && <span>Unrealised <b className={tone(total)}>{inr(total)}</b> <span className="muted" style={{ fontSize: 12 }}>· before exit costs</span></span>}
+      </div>
+      <table><thead><tr><th>Stock</th><th>Side</th><th>Qty</th><th>Entry</th><th>Stop</th><th>Last price</th><th>P&amp;L</th><th>P&amp;L %</th><th>Opened</th></tr></thead>
+        <tbody>{rows.length === 0 ? <tr><td colSpan={9} className="muted">No open positions.</td></tr> : rows.map((r) =>
+          <tr key={r.p.symbol}><td>{r.p.symbol.replace(/^(NSE|BSE):|-EQ$/g, "")}</td><td>{r.qty > 0 ? "long" : "short"}</td><td>{Math.abs(r.qty)}</td>
+            <td>{r.avg.toFixed(2)}</td><td>{r.stopPx != null ? r.stopPx.toFixed(2) : "—"}</td>
+            <td>{r.last != null ? r.last.toFixed(2) : "—"}{r.ts && <span className="muted" style={{ fontSize: 11 }}> · {hhmm(r.ts)}</span>}</td>
+            <td className={tone(r.pnl)}>{r.pnl != null ? inr(r.pnl) : "—"}</td>
+            <td className={tone(r.pct)}>{r.pct != null ? `${r.pct > 0 ? "+" : ""}${r.pct.toFixed(2)}%` : "—"}</td>
+            <td>{hhmm(r.p.opened_at)}</td></tr>)}</tbody></table>
+    </div>
+  );
+}
 
 const todayStart = () => new Date(`${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}T00:00:00+05:30`).toISOString();
 
@@ -26,6 +66,7 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
   const [stage, setStage] = useState(s.stage);
   const [reason, setReason] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const [showRule, setShowRule] = useState(false);
 
   useEffect(() => {
     const since = todayStart();
@@ -55,9 +96,10 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
 
   return (
     <div className="grid" style={{ gap: 12 }}>
-      <div className="row"><button className="btn ghost" onClick={close}>← all bots</button><h3 style={{ margin: 0 }}>{s.name}</h3>
-        <span className="muted">v{v?.version} · from {v?.effective_from} · {s.stage} · owner {ownerOf(s)}</span></div>
-      <div className="grid g2">
+      <div className="row"><button className="btn ghost" onClick={close}>← all bots</button><h3 style={{ margin: 0 }}>{botLabel(live, s)}</h3>
+        <span className="muted">v{v?.version} · from {v?.effective_from} · {s.stage} · owner {ownerOf(s)}</span>
+        <button className="btn ghost" style={{ marginLeft: "auto" }} onClick={() => setShowRule(!showRule)}>{showRule ? "Hide rule ▴" : "Show rule ▾"}</button></div>
+      {showRule && (
         <div className="card">
           <h3>Rule</h3>
           <p style={{ marginTop: 0, whiteSpace: "pre-wrap", maxHeight: 320, overflowY: "auto" }}>{v?.rule_text}</p>
@@ -69,7 +111,9 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
             <dt>Capital</dt><dd>{r.size.capital_inr ? `₹${Number(r.size.capital_inr).toLocaleString("en-IN")}` : "not set"}</dd>
             <dt>Window · regimes</dt><dd>{r.window.entries.join("–")} · {r.regimes.join(", ")}</dd>
           </dl>}
-        </div>
+        </div>)}
+      <div className="grid g2">
+        <OpenPositions live={live} id={id} stopPct={r?.exit?.stop_pct} />
         <div className="card">
           <h3>Today</h3>
           <div className="row" style={{ justifyContent: "space-between" }}>
@@ -157,7 +201,7 @@ export function BotsTab({ live, isPm, focus, setFocus }: { live: Live; isPm: boo
             const p = botPnl(live, s.id);
             return (
               <tr key={s.id} className="bot" onClick={() => setFocus(s.id)}>
-                <td><b>{s.name}</b></td>
+                <td><b>{botLabel(live, s)}</b></td>
                 <td className="muted" style={{ fontSize: 12 }}>{ownerOf(s)}</td>
                 <td className="muted" style={{ fontSize: 12 }}>{v ? instrumentSummary(v.rule.instrument as Record<string, unknown>) : "—"}</td>
                 <td>{v && (v.rule.size as { capital_inr?: number })?.capital_inr ? `₹${Number((v.rule.size as { capital_inr: number }).capital_inr).toLocaleString("en-IN")}` : "—"}</td>
