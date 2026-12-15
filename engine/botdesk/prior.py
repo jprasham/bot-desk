@@ -110,7 +110,9 @@ def run(cfg: dict, store, fy, log=print, beat=None) -> dict:
     p = cfg["prior"]
     today = datetime.now(IST).date()
     upto = last_completed_day(datetime.now(timezone.utc), p["daily_final_after_ist"])
-    stocks = store.load_fno_underlyings(today.isoformat())
+    # F&O stocks with an NSE cash listing (the F&O list also holds indices such as NIFTY, NIFTYNXT50)
+    fno = set(store.load_fno_underlyings(today.isoformat())) - set(cfg["fyers"]["index_underlyings"])
+    stocks = sorted({r["underlying"] for r in store.load_instruments(sorted(fno), types=["equity"]) if r.get("exchange", "NSE") == "NSE"})
     sector_of = store.load_sector_map()
 
     members, failed = {}, []
@@ -160,6 +162,7 @@ def run(cfg: dict, store, fy, log=print, beat=None) -> dict:
     as_of = daily[nifty][-1][0]
     rows, summary = compute(cfg, stocks, sector_of, members, daily)
     summary["history_errors"] = errors[:20]
+    summary["index_sessions"] = {s: len(daily.get(s, [])) for s in list(members) + [nifty]}
     store._insert("prior_scores", [{"as_of": as_of, "symbol": r["symbol"], "prior": r["prior"], "detail": r["detail"]} for r in rows],
                   upsert_on="as_of,symbol")
     store._insert("prior_runs", [{"as_of": as_of, "stocks": len(rows), "summary": summary}], upsert_on="as_of")

@@ -37,8 +37,24 @@ def login(cfg):
     return fyersModel.FyersModel(client_id=creds.client_id, token=toks.access_token, is_async=False, log_path=tempfile.mkdtemp())
 
 
+def check(cfg, symbols: list[str]) -> int:
+    """Diagnostic: what Fyers returns as daily history for a few symbols (a handful of calls, nothing stored)."""
+    from datetime import date
+    fy = login(cfg)
+    for s in symbols:
+        r = fy.history({"symbol": s, "resolution": "D", "date_format": "1", "cont_flag": "1",
+                        "range_from": str(date.today() - timedelta(days=cfg["prior"]["history_calendar_days"])), "range_to": str(date.today())}) or {}
+        c = r.get("candles") or []
+        first = datetime.fromtimestamp(c[0][0], IST).date() if c else None
+        last = datetime.fromtimestamp(c[-1][0], IST).date() if c else None
+        log(f"{s}: s={r.get('s')} {r.get('message') or ''} candles={len(c)} {first}..{last} last close={c[-1][4] if c else None}")
+    return 0
+
+
 def main() -> int:
     cfg = config.load()
+    if len(sys.argv) > 2 and sys.argv[1] == "--check":
+        return check(cfg, sys.argv[2].split(","))
     store = SupabaseStore(cfg["supabase"]["url"], os.environ["SUPABASE_SERVICE_ROLE_KEY"])
     try:
         out = prior.run(cfg, store, login(cfg), log)
