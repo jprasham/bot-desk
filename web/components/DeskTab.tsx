@@ -80,9 +80,12 @@ function botStatus(live: Live, s: Strategy): { text: string; col: string; offTod
     return { text: `In trade${open.length > 1 ? ` · ${open.length} open` : ""}${left != null ? ` · time stop ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` : ""}`, col: "var(--accent)" };
   }
   if (fresh && st?.status === "paused") return { text: `Paused${st.status_reason ? ` · ${st.status_reason}` : ""}`, col: "var(--warn)" };
+  // a strategy module that can't trade today because its inputs are missing (ORB: results calendar, corporate actions, setups)
+  const dayErr = fresh ? ((st?.detail as { day?: { error?: string } } | null)?.day?.error) : undefined;
+  if (dayErr) return { text: `No entries today · ${dayErr}`, col: "var(--down)" };
   if (r.window && !(r.window.entries[0] <= now && now < r.window.entries[1])) return { text: "Window closed", col: "var(--muted)" };
   // Day-Type (BOT 3): the day type it fixed at 9:45, and any stop for the day ("UP day · Nifty +0.42% at 09:45")
-  if ((r as { mode?: string }).mode === "day_type" && fresh && st?.status_reason) return { text: `Scanning · ${st.status_reason}`, col: "var(--up)" };
+  if (["day_type", "orb"].includes((r as { mode?: string }).mode ?? "") && fresh && st?.status_reason) return { text: `Scanning · ${st.status_reason}`, col: "var(--up)" };
   return { text: "Scanning", col: "var(--up)" };
 }
 
@@ -123,6 +126,12 @@ export function DeskTab({ live, isPm, openBot }: { live: Live; isPm: boolean; op
   const same = <T,>(xs: T[]) => xs.length > 0 && xs.every((x) => x === xs[0]);
   const lossLimits = onBots.map((b) => b.r.limits?.daily_loss_inr ?? 0);
   const perTrade = onBots.map((b) => {
+    const orb = (b.r as { mode?: string; orb?: { risk_pct: number; max_position_pct: number; loss_budget_pct: number } }).orb;
+    if ((b.r as { mode?: string }).mode === "orb" && orb) {
+      const c = Number(b.r.size?.capital_inr ?? 0);
+      return `risk ${orb.risk_pct}% (${lakh((c * orb.risk_pct) / 100)}) · max ${orb.max_position_pct}% (${lakh((c * orb.max_position_pct) / 100)}) per stock · ` +
+        `day budget ${orb.loss_budget_pct}% incl. open risk`;
+    }
     const dt = (b.r as { mode?: string; day_type?: DayTypeSize }).mode === "day_type" ? (b.r as { day_type: DayTypeSize }).day_type : null;
     if (!dt) return null;
     const risks = [...dt.up.risk_tiers.map((t) => t.risk_inr), dt.neutral.risk_inr];

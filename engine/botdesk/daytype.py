@@ -100,9 +100,9 @@ class DayType:
     def _save(self) -> None:
         self.e._save_bot(self.bot)
 
-    def symbols(self) -> set[str]:
+    def symbols(self) -> list[str]:
         """Streamed besides the targets: the Nifty (day type, 9:45 move, the UP-day stop-out)."""
-        return {self.nifty}
+        return [self.nifty]
 
     # ------------------------------------------------------------ day type
     def ensure_day(self) -> str | None:
@@ -440,6 +440,9 @@ class DayType:
             gap, half = sm - secm, ev["gap0"] * self.p["neutral"]["target_gap_fraction"]
             if (long and gap >= half) or (not long and gap <= half):
                 e._exit_group(g, "target")
+
+    def on_tick(self, sym: str, ts: int, ltp: float) -> None:
+        """Entries happen on 5-min scans; exits run from the engine's per-tick check."""
 
     # ------------------------------------------------------------ trade log: one row per stock
     def log_trade(self, g) -> None:

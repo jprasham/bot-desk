@@ -78,7 +78,7 @@ def warm_5m(fy, eng: Engine, cfg: dict, day: str) -> None:
     want = set()
     for b in eng.bots.values():
         text = str(b.rule)
-        if "rel_volume_session" in text or "chg_since" in text or b.rule.get("mode") == "day_type":
+        if "rel_volume_session" in text or "chg_since" in text or b.rule.get("mode") in ("day_type", "orb"):
             want |= {s for t in b.targets for s in [t.spot, *(c.symbol for c in t.contracts)]} & eng.polled
     if not want:
         return
@@ -154,19 +154,26 @@ def upload_ticks(cfg: dict, key: str, day: str, run: str, ticks: list) -> None:
 
 
 def ensure_prior(cfg: dict, store, fy, day: str, beat) -> None:
-    """BOT 3 needs last session's Prior score. The evening job makes it; if that didn't run, make it now."""
+    """BOT 3 needs last session's Prior score, BOT 4 (ORB) its consolidation setups — both from the evening job.
+    If it didn't run (or ran before a bot existed), run it now."""
     try:
-        if not any((s["rule"] or {}).get("mode") == "day_type" and s["enabled"] for s in store.load_strategies(day)):
+        bots = [s for s in store.load_strategies(day) if s["enabled"] and (s["rule"] or {}).get("mode") in ("day_type", "orb")]
+        if not bots:
             return
-        p = store.load_prior(day)
-        prev = datetime.fromisoformat(day).date() - timedelta(days=1)
+        prev = (datetime.fromisoformat(day).date() - timedelta(days=1))
         while prev.weekday() >= 5:
             prev -= timedelta(days=1)
-        if p and p["as_of"] >= prev.isoformat():
+        prev_s, missing = prev.isoformat(), []
+        for s in bots:
+            got = store.load_prior(day) if s["rule"]["mode"] == "day_type" else store.load_orb_setups(s["strategy_id"], day)
+            if not got or got["as_of"] < prev_s or (s["rule"]["mode"] == "orb" and not store.load_sessions(got["as_of"])):
+                missing.append(f"{s['name']} (latest: {got['as_of'] if got else 'none'})")
+        if not missing:
             return
-        log(f"Prior score missing for the last session (latest: {p['as_of'] if p else 'none'}) — computing it now")
+        log(f"evening job output missing for {', '.join(missing)} — computing it now")
         out = prior.run(cfg, store, fy, log, beat)
-        event(store, "system", f"Day-Type Prior scores computed in the morning run (as of {out['as_of']}, {out['stocks']} stocks)")
+        event(store, "system", f"Evening job (Prior scores, ORB setups) run in the morning for {', '.join(missing)} — "
+                               f"as of {out['as_of']}, {out['stocks']} stocks")
     except Exception as e:
         log(f"Prior score failed: {e}")
         event(store, "system", f"Day-Type Prior score failed: {e}"[:500], "error")
@@ -293,7 +300,25 @@ def main() -> int:
         r = fy.quotes({"symbols": ",".join(symbols[:cfg["fyers"]["limits"][cfg["fyers"]["plan"]]["quotes_per_request"]])})
         return {d["n"]: float(d["v"]["lp"]) for d in (r or {}).get("d", []) if d.get("s") == "ok" and d.get("v", {}).get("lp")}
 
-    eng = Engine(cfg, store, day, args.run, quote_fn=quote, subscribe_fn=feed.subscribe)
+    pace = {"lock": threading.Lock(), "last": 0.0,
+            "gap": 60 / (cfg["fyers"]["limits"][cfg["fyers"]["plan"]]["data_per_min"] - cfg["prior"]["calls_headroom_per_min"])}
+
+    def history(sym: str, res: str, t0: int, t1: int) -> list:
+        """Fyers candles for one symbol (ORB's 9:15–9:35 candles for stocks not streamed from the open). Paced under
+        the per-minute data limit, leaving room for the quote poller."""
+        with pace["lock"]:
+            wait = pace["last"] + pace["gap"] - time.time()
+            if wait > 0:
+                time.sleep(wait)
+            pace["last"] = time.time()
+        r = fy.history({"symbol": sym, "resolution": res, "date_format": "0", "range_from": str(t0), "range_to": str(t1),
+                        "cont_flag": "1"}) or {}
+        if r.get("s") != "ok":
+            raise RuntimeError(r.get("message") or r.get("s"))
+        return r.get("candles") or []
+
+    eng = Engine(cfg, store, day, args.run, quote_fn=quote, subscribe_fn=feed.subscribe, history_fn=history)
+    eng.background = lambda fn: threading.Thread(target=fn, daemon=True, name="module-fetch").start()
     eng.start(int(time.time()))
     warm_history(fy, eng, cfg, day)
     beat()

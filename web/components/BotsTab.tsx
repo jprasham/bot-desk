@@ -1,7 +1,7 @@
 "use client";
 import { Fragment, useEffect, useState } from "react";
 import { activeBots, botLabel, type Live, ownerOf, type Position } from "@/lib/live";
-import { dayTypeLines, entryLines, exitSummary, hhmm, inr, instrumentSummary, sizeSummary, tone } from "@/lib/rule";
+import { dayTypeLines, entryLines, orbLines, exitSummary, hhmm, inr, instrumentSummary, sizeSummary, tone } from "@/lib/rule";
 import { desk, supabase } from "@/lib/supabase";
 import { botPnl } from "./DeskTab";
 import { Spark } from "./Spark";
@@ -32,9 +32,10 @@ function OpenPositions({ live, id, stopPct }: { live: Live; id: string; stopPct?
     const qty = Number(p.qty), avg = Number(p.avg_price), last = px[p.symbol]?.ltp;
     const pnl = last != null ? (last - avg) * qty : null;
     // Day-Type trades carry their own stop (and may have moved it to entry); a pair has only a pair-level stop
-    const ev = ((p.detail ?? {}) as { entry_values?: { mode?: string; stop_pct?: number; breakeven?: boolean } }).entry_values ?? {};
+    const ev = ((p.detail ?? {}) as { entry_values?: { mode?: string; stop_pct?: number; stop?: number; breakeven?: boolean } }).entry_values ?? {};
     const sp = ev.stop_pct ?? stopPct;
-    const stopPx = ev.mode === "pair" ? null : ev.breakeven ? avg : sp ? avg * (qty > 0 ? 1 - sp / 100 : 1 + sp / 100) : null;
+    // ORB keeps an absolute stop (Support); Day-Type a % stop; either may have moved to entry
+    const stopPx = ev.mode === "pair" ? null : ev.breakeven ? avg : ev.stop != null ? ev.stop : sp ? avg * (qty > 0 ? 1 - sp / 100 : 1 + sp / 100) : null;
     return { p, qty, avg, last, pnl, pct: pnl != null ? (pnl / Math.abs(avg * qty)) * 100 : null, stopPx, pair: ev.mode === "pair", ts: px[p.symbol]?.ts };
   });
   const total = rows.reduce((a, r) => a + (r.pnl ?? 0), 0);
@@ -111,6 +112,46 @@ function PriorPanel() {
   );
 }
 
+interface OrbDay {
+  session_date?: string; error?: string; as_of?: string; checked?: boolean; killed?: boolean; realized_net?: number; pending?: string[];
+  watch?: Record<string, { days: number; res: number; sup: number; atr: number }>;
+  armed?: Record<string, { c1h: number; c1l: number; open: number; trigger: number; entered?: boolean }>;
+  dropped?: Record<string, string>; excluded?: Record<string, string>;
+}
+
+/** BOT 4: today's consolidation setups and where each one stands (from the engine's bot state). */
+function OrbPanel({ live, botId }: { live: Live; botId: string }) {
+  const det = (live.states[botId]?.detail ?? {}) as { session_date?: string; day?: OrbDay };
+  const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+  const d = det.session_date === today ? det.day ?? {} : {};
+  const f2 = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (d.error) return <div className="card"><h3>Today's setups</h3><p className="down"><b>No entries today</b> — {d.error}.</p></div>;
+  if (!d.watch) return <div className="card"><h3>Today's setups</h3><p className="muted">Loaded when the morning session starts (8:40).</p></div>;
+  const rows = Object.entries(d.watch).map(([u, w]) => {
+    const a = d.armed?.[u], dr = d.dropped?.[u];
+    const status = a?.entered ? <span className="accent">entered</span> : a ? <span className="up">armed · buy above {f2(a.trigger)}</span>
+      : dr ? <span className="muted">dropped · {dr}</span> : d.pending?.includes(u) ? <span className="muted">fetching 9:15–9:35 candles</span>
+      : <span className="muted">{d.checked ? "—" : "waiting for 9:35"}</span>;
+    return { u, w, a, status, order: a?.entered ? 0 : a ? 1 : dr ? 3 : 2 };
+  }).sort((x, y) => x.order - y.order || y.w.days - x.w.days || x.u.localeCompare(y.u));
+  const ex = Object.entries(d.excluded ?? {});
+  return (
+    <div className="card">
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <h3 style={{ margin: 0 }}>Today's setups · from {d.as_of}</h3>
+        <span className="muted" style={{ fontSize: 12 }}>{rows.length} watched · {Object.keys(d.armed ?? {}).length} armed · realized ₹{Math.round(d.realized_net ?? 0).toLocaleString("en-IN")}
+          {d.killed ? <b className="down"> · kill switch on</b> : null}</span>
+      </div>
+      {ex.length > 0 && <p className="muted" style={{ fontSize: 12, margin: "6px 0" }}>Excluded: {ex.map(([u, w]) => `${u} (${w})`).join(" · ")}</p>}
+      <div style={{ maxHeight: 360, overflowY: "auto", marginTop: 8 }}>
+        <table><thead><tr><th>Stock</th><th>Window</th><th>Resistance</th><th>Support</th><th>ATR</th><th>Candle 1</th><th>Status</th></tr></thead>
+          <tbody>{rows.map(({ u, w, a, status }) => <tr key={u}><td>{u}</td><td>{w.days}d</td><td>{f2(w.res)}</td><td>{f2(w.sup)}</td><td>{f2(w.atr)}</td>
+            <td>{a ? `${f2(a.c1l)}–${f2(a.c1h)}` : "—"}</td><td>{status}</td></tr>)}</tbody></table>
+      </div>
+    </div>
+  );
+}
+
 const todayStart = () => new Date(`${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}T00:00:00+05:30`).toISOString();
 
 function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolean; close: () => void }) {
@@ -166,6 +207,8 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
             {r.mode === "day_type" ? <>
               {dayTypeLines(r.day_type, r.size).map(([k, x]) => <Fragment key={k}><dt>{k}</dt><dd>{x}</dd></Fragment>)}
               <dt>Exit</dt><dd>{exitSummary(r.exit)}</dd>
+            </> : r.mode === "orb" ? <>
+              {orbLines(r).map(([k, x]) => <Fragment key={k}><dt>{k}</dt><dd>{x}</dd></Fragment>)}
             </> : <>
               {entryLines(r.entry, r.side).map(([k, x]) => <Fragment key={k}><dt>{k}</dt><dd><span className="code">{x}</span></dd></Fragment>)}
               <dt>Exit</dt><dd>{exitSummary(r.exit)}</dd>
@@ -193,6 +236,7 @@ function Drill({ id, live, isPm, close }: { id: string; live: Live; isPm: boolea
         </div>
       </div>
       {r?.mode === "day_type" && <PriorPanel />}
+      {r?.mode === "orb" && <OrbPanel live={live} botId={id} />}
       <div className="card">
         <h3>Trades today</h3>
         <table><thead><tr><th>Time</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Price</th><th>Costs</th><th>Exit reason</th></tr></thead>

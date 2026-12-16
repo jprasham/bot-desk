@@ -15,6 +15,9 @@ from datetime import datetime, timedelta, timezone
 from botdesk.broker import Fill, Order, PaperBroker
 from botdesk.contracts import Contract, Resolver
 from botdesk.daytype import DayType
+from botdesk.orb import ORB
+
+MODES = {"day_type": DayType, "orb": ORB}     # rule.mode -> engine module (BOT 3, BOT 4)
 from botdesk.evaluator import Evaluator, at_entry_nodes, value_key
 from botdesk.indicators import Indicators, bs_delta, implied_vol
 from botdesk.market import Market, hhmm_to_secs, ist_day_start
@@ -86,9 +89,12 @@ class Group:
 
 
 class Engine:
-    def __init__(self, cfg: dict, store, session_day: str, run_name: str = "paper", quote_fn=None, subscribe_fn=None):
+    def __init__(self, cfg: dict, store, session_day: str, run_name: str = "paper", quote_fn=None, subscribe_fn=None,
+                 history_fn=None):
         self.cfg, self.store, self.day, self.run = cfg, store, session_day, run_name
         self.quote_fn, self.subscribe_fn = quote_fn, subscribe_fn
+        self.history_fn = history_fn     # (symbol, resolution, from_ts, to_ts) -> Fyers candles; for modules joining late
+        self.background = lambda fn: fn()  # session.py runs slow fetches on a thread; tests run them inline
         s = cfg["session"]
         self.open_secs, self.close_secs = hhmm_to_secs(s["market_open"]), hhmm_to_secs(s["market_close"])
         self.now = 0
@@ -121,7 +127,7 @@ class Engine:
         self.last_qualified: dict = {}
         self.last_summary: dict = {}
         self.last_check_minute = 0
-        self.daytype: dict[str, DayType] = {}      # bots with rule.mode day_type (BOT 3)
+        self.modes: dict = {}                       # bot id -> module for bots with a rule.mode (MODES)
 
     # ================================================================== setup
     def start(self, now: int) -> None:
@@ -157,9 +163,9 @@ class Engine:
             if not bot.enabled:
                 bot.state.status = "off"
             self.bots[bot.id] = bot
-            if bot.rule.get("mode") == "day_type":
-                self.daytype[bot.id] = DayType(self, bot)
-                self.daytype[bot.id].start()
+            if bot.rule.get("mode") in MODES:
+                self.modes[bot.id] = MODES[bot.rule["mode"]](self, bot)
+                self.modes[bot.id].start()
         self._restore_positions()
         self.past = self.store.realized_since(*self._week_month_start())
         self._apply_period_ladder()
@@ -168,7 +174,7 @@ class Engine:
 
     def reload(self, now: int) -> None:
         """Re-read bots, positions and state from the store (after an earlier run hands over). Market data is kept."""
-        self.bots, self.groups, self.last_eval_state, self.last_qualified, self.daytype = {}, {}, {}, {}, {}
+        self.bots, self.groups, self.last_eval_state, self.last_qualified, self.modes = {}, {}, {}, {}, {}
         self.start(now)
 
     def _week_month_start(self):
@@ -257,14 +263,22 @@ class Engine:
                 c = self.contract_info.get(next(iter(g.legs)))
                 if c:
                     syms.add(c.spot)
-        for dt in self.daytype.values():
-            syms |= dt.symbols()
         refs = self.cfg["fyers"]["index_symbols"]
         for b in self.bots.values():
             for r in _refs(b.rule):
                 syms.add(refs.get(r, r) if r not in ("sym", "underlying") else None)
         syms.discard(None)
         limit = self.cfg["fyers"]["limits"][self.cfg["fyers"]["plan"]]["ws_symbols"]
+        # strategy modules (ORB's watch list) stream in their own priority order, in the room the rest leaves
+        for m in self.modes.values():
+            for x in m.symbols():
+                if x in syms:
+                    continue
+                if len(syms) < limit:
+                    syms.add(x)
+                    polled.discard(x)
+                else:
+                    polled.add(x)
         if len(syms) > limit:
             extra = sorted(syms)[limit:]
             self.event("warn", f"{len(syms)} symbols needed but the Fyers plan streams {limit}; "
@@ -317,6 +331,8 @@ class Engine:
         for fill in self.broker.on_tick(symbol, ts, ltp):
             self._on_fill(fill)
         self._check_price_exits(symbol)
+        for m in self.modes.values():
+            m.on_tick(symbol, ts, ltp)
         for b in self.bots.values():
             if b.rule["entry"]["evaluate"] == "on_tick":
                 for t in b.targets:
@@ -358,8 +374,8 @@ class Engine:
         if self.closed_bars:
             self._on_bars_closed(now)
         self._check_time_exits()
-        for dt in self.daytype.values():
-            dt.on_timer()
+        for m in self.modes.values():
+            m.on_timer()
         self._ladder()
         self._feed_watch(now)
         if now - self.timers["heartbeat"] >= e["heartbeat_seconds"]:
@@ -466,8 +482,8 @@ class Engine:
         return side, rank
 
     def _scan(self, bot: Bot) -> None:
-        if bot.id in self.daytype:
-            self.daytype[bot.id].scan()
+        if bot.id in self.modes:
+            self.modes[bot.id].scan()
             return
         if not self._can_scan(bot):
             return
@@ -657,6 +673,12 @@ class Engine:
         self.event("entry", f"{bot.name} {t.underlying} {req.side} signal — {req.lots} {'qty' if t.type == 'equity' else 'lot(s)'}",
                    bot.id, t.sym, data={"record": g.record} if g.record else None)
 
+    def resubscribe(self) -> None:
+        """Recompute what streams (a module's needs changed, e.g. ORB after its 9:35 check)."""
+        self._subscribe()
+        if self.subscribe_fn:
+            self.subscribe_fn(sorted(self.subscribed))
+
     def _stream(self, symbols: list[str]) -> None:
         """Move symbols with an open trade onto the websocket so stops see every tick (if the plan has room)."""
         limit = self.cfg["fyers"]["limits"][self.cfg["fyers"]["plan"]]["ws_symbols"]
@@ -705,8 +727,8 @@ class Engine:
         self.groups.pop(g.id, None)
         if not bot:
             return
-        if bot.id in self.daytype:
-            self.daytype[bot.id].log_trade(g)
+        if bot.id in self.modes:
+            self.modes[bot.id].log_trade(g)
         else:
             self._log_trade(g, bot, gross)
         st = bot.state
@@ -775,8 +797,8 @@ class Engine:
             bot = self.bots.get(g.bot_id)
             if not bot:
                 continue
-            if bot.id in self.daytype:
-                self.daytype[bot.id].check_exit(g)
+            if bot.id in self.modes:
+                self.modes[bot.id].check_exit(g)
                 continue
             r = self._group_pnl(g)
             if r is None:

@@ -149,7 +149,7 @@ def run(cfg: dict, store, fy, log=print, beat=None) -> dict:
             for c in r.get("candles", []):
                 d = datetime.fromtimestamp(c[0], IST).date().isoformat()
                 if d <= upto:
-                    rows.append((d, float(c[2]), float(c[4])))
+                    rows.append((d, float(c[2]), float(c[4]), float(c[3])))      # day, high, close, low
             daily[sym] = rows
         else:
             errors.append(f"{sym}: {r.get('message') or r.get('s')}")
@@ -163,6 +163,8 @@ def run(cfg: dict, store, fy, log=print, beat=None) -> dict:
     rows, summary = compute(cfg, stocks, sector_of, members, daily)
     summary["history_errors"] = errors[:20]
     summary["index_sessions"] = {s: len(daily.get(s, [])) for s in list(members) + [nifty]}
+    summary["sessions"] = [r[0] for r in daily[nifty][-15:]]          # recent session dates (ORB corporate-action window)
+    summary["orb"] = orb_setups(store, stocks, daily, as_of, log)
     store._insert("prior_scores", [{"as_of": as_of, "symbol": r["symbol"], "prior": r["prior"], "detail": r["detail"]} for r in rows],
                   upsert_on="as_of,symbol")
     store._insert("prior_runs", [{"as_of": as_of, "stocks": len(rows), "summary": summary}], upsert_on="as_of")
@@ -172,6 +174,26 @@ def run(cfg: dict, store, fy, log=print, beat=None) -> dict:
     log(f"prior as of {as_of}: {len(rows)} stocks, spread {dict(sorted(dist.items()))}, "
         f"{len(errors)} history error(s); top factors {summary['factor_top']}, top sectors {summary['sector_top']}")
     return {"as_of": as_of, "stocks": len(rows), "distribution": dist, "summary": summary}
+
+
+LATEST = "9999-12-31"     # load_strategies(LATEST): each bot's newest version, incl. one that starts next session
+
+
+def orb_setups(store, stocks: list[str], daily: dict, as_of: str, log=print) -> dict:
+    """ORB bots (rule.mode orb): each stock's consolidation setup from the same daily candles, stored in orb_setups."""
+    from botdesk.orb import setups_for
+    out = {}
+    for s in store.load_strategies(LATEST):
+        if (s["rule"] or {}).get("mode") != "orb" or not s["enabled"]:
+            continue
+        rows = setups_for(s["rule"], stocks, daily)
+        store._insert("orb_setups", [{"as_of": as_of, "strategy_id": s["strategy_id"], **r} for r in rows], upsert_on="as_of,strategy_id,symbol")
+        by: dict = {}
+        for r in rows:
+            by[str(r["days"] or "none")] = by.get(str(r["days"] or "none"), 0) + 1
+        out[s["name"]] = by
+        log(f"ORB {s['name']} setups as of {as_of}: {by}")
+    return out
 
 
 def is_fresh(as_of: str | None, day: str, max_age_days: int) -> bool:

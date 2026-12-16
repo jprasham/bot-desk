@@ -23,7 +23,16 @@ export interface Rule {
   window: { entries: [string, string] };
   slippage_pct?: number | null;
   defaults_applied?: string[]; questions?: string[];
-  mode?: "day_type"; day_type?: DayTypeParams;
+  mode?: "day_type" | "orb"; day_type?: DayTypeParams; orb?: OrbParams;
+}
+
+/** BOT 4 (rule.mode orb) — engine/botdesk/orb.py reads these; percentages are of size.capital_inr. */
+export interface OrbParams {
+  windows: { days: number; k: number }[]; atr_period: number; candle_minutes: number; check_time: string; confirm_candles: number;
+  max_gap_atr: number; max_c1_range_atr: number; trigger_tick: number; market_filter: boolean; target_r: number; breakeven_r?: number;
+  max_stop_pct: number; risk_pct: number; max_position_pct: number; max_total_notional_pct: number; loss_budget_pct: number;
+  kill_switch_pct: number; max_positions: number; max_per_sector: number;
+  exclusions: { results_today: boolean; results_prev_session: boolean; corporate_action_sessions: number };
 }
 
 /** BOT 3 (rule.mode day_type) — the engine module engine/botdesk/daytype.py reads these. */
@@ -79,6 +88,7 @@ export function checkRule(rule: Rule, ruleText: string, cfg: DeskConfig, uni: Un
     return finish(f);
   }
   if (rule.mode === "day_type") return checkDayType(rule, ruleText, cfg, uni, f);
+  if (rule.mode === "orb") return checkOrb(rule, ruleText, cfg, uni, f);
   const t = rule.instrument.type, ex = rule.instrument.exchange;
   const typed = numbersInText(ruleText);
   const defaults = new Set(rule.defaults_applied ?? []);
@@ -334,6 +344,66 @@ function checkDayType(rule: Rule, text: string, cfg: DeskConfig, uni: Universe, 
   else if (n === 0) red("not_in_universe", "/instrument/universe", "today's F&O list is empty");
   // like any two-sided bot, the PM's regime decides which sides are open on the day (Bull: buys only — no pairs)
   for (const reg of rule.regimes) if (!(cfg.regimes[reg]?.sides ?? []).length) red("regime_side", "/regimes", `no trades are allowed in a ${reg} regime`);
+  return finish(f);
+}
+
+/** An ORB rule: long-only F&O stocks in cash, intraday. Every number is the PM's own; the ₹ limits must be the PM's
+ *  percentages of capital; the window opens at the opening-range check and closes before square-off. */
+function checkOrb(rule: Rule, text: string, cfg: DeskConfig, uni: Universe, f: Finding[]): CheckResult {
+  const red = (code: string, path: string, message: string) => f.push({ level: "red", code, path, message });
+  const amber = (code: string, path: string, message: string) => f.push({ level: "amber", code, path, message });
+  const o = rule.orb!, ins = rule.instrument, x = rule.exit, sz = rule.size, cap = sz.capital_inr ?? 0;
+  const typed = numbersInText(text);
+  if (ins.type !== "equity" || ins.exchange !== "NSE" || ins.universe !== "fno_stocks" || ins.product !== "intraday")
+    red("orb_instrument", "/instrument", "ORB trades NSE F&O stocks in cash, intraday");
+  if (rule.side !== "long") red("orb_side", "/side", "ORB is long only");
+  if (rule.entry.condition || rule.entry.short_condition) red("orb_entry", "/entry", "entries come from orb, not entry conditions");
+  if (x.condition || x.stop_pct || x.stop_inr || x.target_pct || x.trailing_stop_pct)
+    red("orb_exit", "/exit", "stop and target live in orb; exit holds only the square-off");
+  if (!x.square_off) red("square_off_missing", "/exit/square_off", "intraday positions need a square-off time");
+  if (!cap) red("no_capital", "/size/capital_inr", "set the capital for this strategy");
+
+  const nums: [string, number][] = [
+    ...o.windows.flatMap((w, i): [string, number][] => [[`/orb/windows/${i}/days`, w.days], [`/orb/windows/${i}/k`, w.k]]),
+    ["/orb/atr_period", o.atr_period], ["/orb/candle_minutes", o.candle_minutes], ["/orb/confirm_candles", o.confirm_candles],
+    ["/orb/max_gap_atr", o.max_gap_atr], ["/orb/max_c1_range_atr", o.max_c1_range_atr], ["/orb/trigger_tick", o.trigger_tick],
+    ["/orb/target_r", o.target_r], ...(o.breakeven_r ? [["/orb/breakeven_r", o.breakeven_r] as [string, number]] : []),
+    ["/orb/max_stop_pct", o.max_stop_pct], ["/orb/risk_pct", o.risk_pct], ["/orb/max_position_pct", o.max_position_pct],
+    ["/orb/max_total_notional_pct", o.max_total_notional_pct], ["/orb/loss_budget_pct", o.loss_budget_pct],
+    ["/orb/kill_switch_pct", o.kill_switch_pct], ["/orb/max_positions", o.max_positions], ["/orb/max_per_sector", o.max_per_sector],
+    ["/orb/exclusions/corporate_action_sessions", o.exclusions.corporate_action_sessions], ["/size/capital_inr", cap],
+    ...(rule.limits.per_symbol_per_day ? [["/limits/per_symbol_per_day", rule.limits.per_symbol_per_day] as [string, number]] : []),
+  ];
+  for (const [path, n] of nums) if (!inText(n, typed)) red("number_not_typed", path, `${path.split("/").pop()} = ${n} isn't in your text`);
+  for (const [path, at] of [["/orb/check_time", o.check_time], ["/window/entries/0", rule.window.entries[0]], ["/window/entries/1", rule.window.entries[1]],
+                            ["/exit/square_off", x.square_off ?? ""]] as [string, string][]) {
+    const [h, m] = at.split(":").map(Number);
+    const mm = String(m).padStart(2, "0");
+    if (at && !new RegExp(`\\b0?${h}[:.]${mm}\\b|\\b${h > 12 ? h - 12 : h}[:.]${mm}\\b`).test(text))
+      red("number_not_typed", path, `the time ${at} isn't in your text`);
+  }
+  // ₹ limits are the PM's percentages of capital, worked out — they must match exactly
+  for (const [path, inr, pct, what] of [["/size/max_risk_inr", sz.max_risk_inr, o.risk_pct, "risk per trade"],
+                                        ["/size/max_position_inr", sz.max_position_inr ?? 0, o.max_position_pct, "position cap"],
+                                        ["/limits/daily_loss_inr", rule.limits.daily_loss_inr, o.loss_budget_pct, "daily loss budget"]] as [string, number, number, string][])
+    if (Math.abs(inr - (cap * pct) / 100) > 0.5) red("orb_pct_mismatch", path, `${what} ₹${inr} isn't ${pct}% of capital ₹${cap}`);
+  if (o.kill_switch_pct >= o.loss_budget_pct) red("orb_kill_switch", "/orb/kill_switch_pct", "the kill switch should come before the daily loss budget");
+  if (o.max_position_pct > o.max_total_notional_pct) red("orb_caps", "/orb/max_position_pct", "one position can't exceed the total notional cap");
+  if (o.windows.some((w, i) => i > 0 && w.days >= o.windows[i - 1].days)) red("orb_windows", "/orb/windows", "list windows from the longest down");
+
+  const [w0, w1] = rule.window.entries;
+  const checkEnd = toMin(o.check_time);
+  if (toMin(cfg.session.market_open) + o.candle_minutes * (o.confirm_candles + 1) !== checkEnd)
+    red("orb_check_time", "/orb/check_time", `candle 1 + ${o.confirm_candles} candles of ${o.candle_minutes} min end at ${checkEnd} — check_time must match`);
+  if (toMin(w0) < checkEnd) red("window_before_check", "/window/entries", `entries can't start before the ${o.check_time} check`);
+  if (toMin(w0) >= toMin(w1)) red("window_order", "/window/entries", "entry window starts after it ends");
+  if (x.square_off && toMin(w1) >= toMin(x.square_off)) red("window_after_square_off", "/window/entries", `entries close at ${w1}, not before square-off ${x.square_off}`);
+  for (const reg of rule.regimes)
+    if (!(cfg.regimes[reg]?.sides ?? []).includes("long")) red("regime_side", "/regimes", `a long-only bot can't trade in a ${reg} regime`);
+
+  const n = uni.fnoStockCount();
+  if (n === null) amber("universe_unverified", "/instrument/universe", "couldn't count today's F&O stocks — reference data not loaded");
+  else if (n === 0) red("not_in_universe", "/instrument/universe", "today's F&O list is empty");
   return finish(f);
 }
 

@@ -217,6 +217,14 @@ reference:
     url: https://www.nseindia.com/api/event-calendar
     referer: https://www.nseindia.com/
     purpose_regex: "(?i)financial results"
+  # Split / bonus / rights ex-dates (ORB skips a stock with one in its last sessions). NSE corporate actions.
+  corporate_actions:
+    url: https://www.nseindia.com/api/corporates-corporateActions
+    referer: https://www.nseindia.com/companies-listing/corporate-filings-actions
+    params: { index: equities }
+    date_format: "%d-%m-%Y"          # from_date / to_date
+    days_back: 21                     # calendar days fetched (covers 8+ sessions with holidays)
+    purpose_regex: "(?i)split|sub-division|bonus|rights"
 
 # Fields read from Fyers REST quotes (fy.quotes()["d"][i]["v"]) for polled symbols; same keys as feed_fields.
 quote_fields:
@@ -245,6 +253,7 @@ feed_fields:
 engine:
   run_stale_seconds: 600      # a run with no heartbeat this long is taken over by the next trigger
   scan_summary_minutes: 30    # a 'scan' line per bot in the Risk log this often (proof of life when nothing qualifies)
+  bar_settle_seconds: 2            # wait this long after a candle's end before judging it (late ticks; ORB's 9:35 check)
   max_wait_minutes: 40        # a trigger further than this from its session's start exits instead of holding the queue
   history_days_1m: 5
   history_days_5m: 40         # calendar days of 5-min bars for symbols a rel_volume_session / chg_since rule reads

@@ -1,0 +1,108 @@
+# Paper bot from the PM's rules (16 Dec 2026). The engine runs `rule` (engine/botdesk/orb.py, mode orb); `rule_text`
+# is the PM's own words. Consolidation setups come from the evening job (engine/botdesk/prior.py -> orb_setups);
+# exclusions use NSE's results calendar and corporate actions (config reference.*). Push to main saves a new version.
+slug: orb
+owner: Prasham Jain
+rule_text: |
+  BOT NAME: ORB
+  OWNER: Prasham
+  INSTRUMENT: NSE cash equities, intraday (MIS). Long only.
+  UNIVERSE: NSE F&O-list stocks (same universe as the Relative Strength and Reversal bots)
+  TIMEFRAME: 5-minute candles for the session; daily candles for the pre-market filter
+  CAPITAL: ₹10,00,000
+  SESSION: Regular NSE sessions only. No trading on special or Muhurat sessions.
+
+  A. EVENT EXCLUSIONS (checked before 9:15):
+  1. Exclude any stock whose board meeting for financial results is scheduled today. Source: NSE corporate board-meeting calendar.
+  2. Exclude any stock that announced results after market close on the previous trading day.
+  3. Exclude any stock with a split, bonus or rights ex-date in the last 8 trading days.
+  4. If the results calendar cannot be fetched before 9:15, take no entries today and show an error state on the Desk. Do not trade without this filter.
+
+  B. PRE-MARKET CONSOLIDATION FILTER (completed daily candles):
+  5. Try windows of N = 7, 6, 5, 4, 3 completed daily candles, in that order, and use the first (longest) window that qualifies.
+  6. ATR = ATR(14, daily), measured over the 14 days before the window starts.
+  7. A window qualifies if (highest high − lowest low) of the window ≤ k × ATR, where k = 1.0 (3 days), 1.25 (4 days), 1.5 (5 days), 1.75 (6 days), 2.0 (7 days).
+  8. Resistance = highest high of the window. Support = lowest low of the window.
+  9. If no window qualifies, drop the stock for the day.
+
+  C. OPENING CONDITIONS (checked at 9:35):
+  10. Candle 1 = 9:15–9:20. Record C1_High and C1_Low.
+  11. Candle 1's OPEN must be above Resistance.
+  12. Candle 1's OPEN must not be more than 1 × ATR above Resistance (no oversized gaps).
+  13. C1_High − C1_Low must be ≤ 0.5 × ATR.
+  14. Candles 2, 3 and 4 (9:20–9:25, 9:25–9:30, 9:30–9:35) must each CLOSE between C1_Low and C1_High, inclusive. Wicks outside the range are allowed.
+  15. If any condition fails, drop the stock for the day.
+
+  D. ENTRY:
+  16. From 9:35 onward, buy when price trades above C1_High (stop-buy trigger at C1_High + 0.05).
+  17. Paper fill price = first traded price at or above the trigger, not the trigger price itself.
+  18. Market filter (recommended): take a new entry only if NIFTY 50 is trading above today's 9:15 open at that moment.
+  19. No new entries after 12:00.
+  20. Cancel the setup before entry if a 5-minute candle closes below C1_Low or price touches Support.
+  21. Maximum one trade per stock per day.
+
+  E. EXIT:
+  22. Stop loss = Support (the low of the consolidation, NOT the low of candle 1).
+  23. Target = Entry + 2 × (Entry − Stop loss), which is 1:2 risk-reward.
+  24. Optional: when price reaches Entry + 1 × (Entry − Stop loss), move the stop to Entry.
+  25. If neither stop nor target is hit, square off at 15:15.
+  26. Record each exit as STOP, TARGET, BREAKEVEN or TIME so the share of 15:15 exits can be tracked.
+
+  F. RISK AND SIZING:
+  27. Daily loss budget = 3% of strategy capital. This is a hard limit.
+  28. Risk per trade = 0.5% of strategy capital.
+      Quantity = floor(0.5% × capital / (Entry − Stop loss)).
+  29. Position size cap: notional value per position ≤ 20% of capital, and total open notional ≤ 100% of capital (no leverage).
+      [Optional: allow 40% per position and 200% total, which is 2x intraday leverage.]
+      If the cap reduces quantity, take the smaller quantity. Never increase quantity to reach 0.5% risk.
+  30. Skip the trade if (Entry − Stop loss) / Entry > 3%.
+  31. Before every new entry, check:
+      (net realized loss today) + (risk on all open positions) + (risk on the new trade) ≤ 3% of capital.
+      Risk on an open position = (Entry − current stop) × quantity, and zero once the stop is at Entry.
+      If this fails, skip the trade.
+  32. Daily kill switch: if net realized loss today reaches 2.5% of capital, stop taking new entries for the rest of the day. Open positions keep their stops and targets.
+  33. Maximum 5 open positions at a time, and maximum 2 positions in the same sector.
+  34. If more stocks trigger than there are free slots, take them in order of trigger time.
+rule:
+  schema_version: 1
+  name: ORB
+  mode: orb
+  instrument: {type: equity, exchange: NSE, universe: fno_stocks, product: intraday}
+  side: long
+  regimes: [bull, neutral, volatile]          # the desk's regimes that allow buys
+  entry: {evaluate: on_bar_close, timeframe: 5m}
+  exit: {square_off: '15:15'}
+  # ₹ amounts below are the PM's percentages of capital (checked: 0.5% risk, 20% per position, 3% daily budget)
+  size: {capital_inr: 1000000, max_risk_inr: 5000, max_position_inr: 200000}
+  limits: {daily_loss_inr: 30000, per_symbol_per_day: 1, skip_results_day: true}
+  window:
+    entries: ['09:35', '12:00']
+  orb:
+    windows:                                  # tried in this order; the first that qualifies is used
+      - {days: 7, k: 2.0}
+      - {days: 6, k: 1.75}
+      - {days: 5, k: 1.5}
+      - {days: 4, k: 1.25}
+      - {days: 3, k: 1.0}
+    atr_period: 14
+    candle_minutes: 5
+    check_time: '09:35'                       # candle 1 = 9:15–9:20, then confirm_candles more
+    confirm_candles: 3
+    max_gap_atr: 1
+    max_c1_range_atr: 0.5
+    trigger_tick: 0.05
+    market_filter: true                       # Nifty 50 above its 9:15 open at the moment of entry
+    target_r: 2
+    breakeven_r: 1                            # optional rule 24: on
+    max_stop_pct: 3
+    risk_pct: 0.5
+    max_position_pct: 20                      # optional 2x leverage (40 / 200): off
+    max_total_notional_pct: 100
+    loss_budget_pct: 3
+    kill_switch_pct: 2.5
+    max_positions: 5
+    max_per_sector: 2
+    exclusions:
+      results_today: true
+      results_prev_session: true
+      corporate_action_sessions: 8

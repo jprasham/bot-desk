@@ -42,6 +42,10 @@ class PaperBroker:
     def has_pending(self, symbol: str) -> bool:
         return bool(self.pending.get(symbol))
 
+    def fill_now(self, o: Order, ts: int, price: float) -> Fill:
+        """Fill at a given traded price, now (a stop-buy filled by the trade that crossed its trigger)."""
+        return Fill(o, ts, round(price, 4), charges(o.segment, o.exchange, o.side, price, o.qty, o.underlying, self.cost_cfg))
+
     def on_tick(self, symbol: str, ts: int, ltp: float) -> list[Fill]:
         orders = self.pending.get(symbol)
         if not orders:

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       check:
-        description: "diagnostic only: comma-separated Fyers symbols to show daily history for (nothing stored)"
+        description: "diagnostic only (nothing stored): comma-separated Fyers symbols to show daily history for, or corporate-actions"
         required: false
         default: ""
 
@@ -40,4 +40,7 @@ jobs:
           FYERS_REDIRECT_URI: ${{ secrets.FYERS_REDIRECT_URI }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           CHECK: ${{ inputs.check }}
-        run: if [ -n "$CHECK" ]; then exec python -u engine/scripts/prior.py --check "$CHECK"; else exec python -u engine/scripts/prior.py; fi
+        run: |
+          if [ "$CHECK" = "corporate-actions" ]; then exec python -u engine/scripts/prior.py --corporate-actions
+          elif [ -n "$CHECK" ]; then exec python -u engine/scripts/prior.py --check "$CHECK"
+          else exec python -u engine/scripts/prior.py; fi

@@ -18,6 +18,10 @@ class MemoryStore:
         self.ban = ban_list
         self.results = results
         self.priors: dict[str, dict] = {}          # as_of -> {symbol: {"prior": n, "detail": {...}}}
+        self.results_by_day: dict[str, set | None] = {}   # other days' results calendars (None = not loaded)
+        self.corp_actions: list | None = []        # (symbol, ISO ex-date, purpose); None = today's load failed
+        self.orb: dict[tuple, dict] = {}           # (as_of, strategy_id) -> {symbol: setup row}
+        self.sessions: dict[str, list] = {}         # as_of -> recent session dates (evening run summary)
         self.trades: list = []
         self.positions: dict[tuple, dict] = {}
         self.bot_states: dict[str, dict] = {}
@@ -39,7 +43,16 @@ class MemoryStore:
         return [r for r in self.instruments if r["underlying"] in underlyings and (not types or r["type"] in types)]
     def load_fno_underlyings(self, day):
         return sorted({r["underlying"] for r in self.instruments if r["type"] == "future" and r.get("exchange", "NSE") == "NSE"})
-    def load_results_today(self, day): return self.results
+    def load_results_today(self, day): return self.results if day not in self.results_by_day else self.results_by_day[day]
+    def load_corporate_actions(self, day, since):
+        """[(symbol, ex_date, purpose)] with ex-dates in [since, day]; None if today's load didn't succeed."""
+        if self.corp_actions is None:
+            return None
+        return [x for x in self.corp_actions if since <= x[1] <= day]
+    def load_sessions(self, as_of): return self.sessions.get(as_of)
+    def load_orb_setups(self, strategy_id, day):
+        days = sorted(d for (d, sid) in self.orb if sid == strategy_id and d < day)
+        return {"as_of": days[-1], "setups": self.orb[(days[-1], strategy_id)]} if days else None
     def load_prior(self, day):
         """{as_of, scores: {symbol: {prior, detail}}} of the latest Prior before day, or None."""
         days = sorted(d for d in self.priors if d < day)
@@ -170,6 +183,27 @@ class SupabaseStore:
         as_of = last[0]["as_of"]
         rows = self._select("prior_scores", {"select": "symbol,prior,detail", "as_of": f"eq.{as_of}", "limit": "2000"})
         return {"as_of": as_of, "scores": {r["symbol"]: {"prior": r["prior"], "detail": r.get("detail")} for r in rows}}
+
+    def load_corporate_actions(self, day, since):
+        ok = self._select("reference_loads", {"session_day": f"eq.{day}", "item": "eq.corporate_actions", "ok": "eq.true", "limit": "1"})
+        if not ok:
+            return None
+        rows = self._select("corporate_actions", {"select": "symbol,ex_date,purpose", "and": f"(ex_date.gte.{since},ex_date.lte.{day})", "limit": "5000"})
+        return [(r["symbol"], r["ex_date"], r["purpose"]) for r in rows]
+
+    def load_sessions(self, as_of):
+        """Recent session dates up to as_of, from that evening run's summary (None if it didn't record them)."""
+        r = self._select("prior_runs", {"select": "summary->sessions", "as_of": f"eq.{as_of}", "limit": "1"})
+        return r[0].get("sessions") if r else None
+
+    def load_orb_setups(self, strategy_id, day):
+        last = self._select("orb_setups", {"select": "as_of", "strategy_id": f"eq.{strategy_id}", "as_of": f"lt.{day}",
+                                           "order": "as_of.desc", "limit": "1"})
+        if not last:
+            return None
+        as_of = last[0]["as_of"]
+        rows = self._select("orb_setups", {"select": "*", "strategy_id": f"eq.{strategy_id}", "as_of": f"eq.{as_of}", "limit": "2000"})
+        return {"as_of": as_of, "setups": {r["symbol"]: r for r in rows}}
 
     def load_ban_list(self, day):
         ok = self._select("reference_loads", {"session_day": f"eq.{day}", "item": "eq.ban_list", "ok": "eq.true", "limit": "1"})
