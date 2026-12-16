@@ -80,7 +80,7 @@ function botStatus(live: Live, s: Strategy): { text: string; col: string; offTod
     return { text: `In trade${open.length > 1 ? ` · ${open.length} open` : ""}${left != null ? ` · time stop ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` : ""}`, col: "var(--accent)" };
   }
   if (fresh && st?.status === "paused") return { text: `Paused${st.status_reason ? ` · ${st.status_reason}` : ""}`, col: "var(--warn)" };
-  // a strategy module that can't trade today because its inputs are missing (ORB: results calendar, corporate actions, setups)
+  // a strategy module that can't trade today because its inputs are missing (ORB: results calendar, setups)
   const dayErr = fresh ? ((st?.detail as { day?: { error?: string } } | null)?.day?.error) : undefined;
   if (dayErr) return { text: `No entries today · ${dayErr}`, col: "var(--down)" };
   if (r.window && !(r.window.entries[0] <= now && now < r.window.entries[1])) return { text: "Window closed", col: "var(--muted)" };

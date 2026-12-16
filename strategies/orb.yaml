@@ -1,6 +1,7 @@
 # Paper bot from the PM's rules (16 Dec 2026). The engine runs `rule` (engine/botdesk/orb.py, mode orb); `rule_text`
 # is the PM's own words. Consolidation setups come from the evening job (engine/botdesk/prior.py -> orb_setups);
-# exclusions use NSE's results calendar and corporate actions (config reference.*). Push to main saves a new version.
+# exclusions use NSE's results calendar (config reference.results_calendar). Push to main saves a new version.
+# 16 Dec: rule A3 (split / bonus / rights ex-date filter) removed at the PM's request.
 slug: orb
 owner: Prasham Jain
 rule_text: |
@@ -15,7 +16,6 @@ rule_text: |
   A. EVENT EXCLUSIONS (checked before 9:15):
   1. Exclude any stock whose board meeting for financial results is scheduled today. Source: NSE corporate board-meeting calendar.
   2. Exclude any stock that announced results after market close on the previous trading day.
-  3. Exclude any stock with a split, bonus or rights ex-date in the last 8 trading days.
   4. If the results calendar cannot be fetched before 9:15, take no entries today and show an error state on the Desk. Do not trade without this filter.
 
   B. PRE-MARKET CONSOLIDATION FILTER (completed daily candles):
@@ -105,4 +105,3 @@ rule:
     exclusions:
       results_today: true
       results_prev_session: true
-      corporate_action_sessions: 8

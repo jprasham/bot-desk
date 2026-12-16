@@ -51,20 +51,8 @@ def check(cfg, symbols: list[str]) -> int:
     return 0
 
 
-def check_corporate_actions(cfg) -> int:
-    """Diagnostic: what NSE's corporate-actions API returns now (nothing stored)."""
-    from botdesk.reference import fetch_corporate_actions
-    rows = fetch_corporate_actions(cfg, datetime.now(IST).date().isoformat())
-    log(f"corporate actions: {len(rows)} split/bonus/rights rows")
-    for s, d, p in rows[:40]:
-        log(f"  {d} {s}: {p}")
-    return 0
-
-
 def main() -> int:
     cfg = config.load()
-    if len(sys.argv) > 1 and sys.argv[1] == "--corporate-actions":
-        return check_corporate_actions(cfg)
     if len(sys.argv) > 2 and sys.argv[1] == "--check":
         return check(cfg, sys.argv[2].split(","))
     store = SupabaseStore(cfg["supabase"]["url"], os.environ["SUPABASE_SERVICE_ROLE_KEY"])

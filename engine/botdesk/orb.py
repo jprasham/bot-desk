@@ -2,8 +2,8 @@
 
 Evening (with the Prior job, botdesk/prior.py):  per F&O stock, try daily windows (longest first); a window qualifies when
   its high−low range ≤ k × ATR(14) of the sessions before it -> Resistance / Support / ATR, stored in orb_setups.
-Before 9:15:  drop stocks with results today or in the previous session, or a split/bonus/rights ex-date in the last
-  N sessions; no results calendar or corporate actions -> no entries today (error on the Desk).
+Before 9:15:  drop stocks with results today or in the previous session; no results calendar -> no entries today
+  (error on the Desk).
 At 9:35:  candle 1 (9:15–9:20) opens above Resistance, by at most max_gap_atr × ATR; its range ≤ max_c1_range_atr × ATR;
   candles 2–4 close inside candle 1's range -> armed with a stop-buy at C1 high + tick.
 Ticks:    first trade at/above the trigger fills (that price, not the trigger); Nifty above its open; slots / sector /
@@ -118,24 +118,13 @@ class ORB:
         res_prev = e.store.load_results_today(s["as_of"]) if ex["results_prev_session"] else set()
         if res_prev is None:
             return self._error(f"the results calendar for {s['as_of']} (previous session) wasn't loaded")
-        sessions = (e.store.load_sessions(s["as_of"]) or [])
-        n_ca = ex["corporate_action_sessions"]
-        if len(sessions) < n_ca:
-            return self._error("session dates for the corporate-action check aren't available")
-        since = sessions[-n_ca]
-        ca = e.store.load_corporate_actions(day, since)
-        if ca is None:
-            return self._error("today's corporate actions (split / bonus / rights) aren't loaded")
-        ca_by = {}
-        for sym, d, why in ca:
-            ca_by.setdefault(sym, f"{why[:60]} (ex {d})")
         universe = {t.underlying for t in self.bot.targets if t.sym}
         counts: dict = {}
         for und, row in s["setups"].items():
             if und not in universe or row.get("days") is None:
                 continue
             why = ("results today" if und in (res_today or set()) else
-                   f"results on {s['as_of']}" if und in res_prev else ca_by.get(und))
+                   f"results on {s['as_of']}" if und in res_prev else None)
             if why:
                 self.st["excluded"][und] = why
                 continue

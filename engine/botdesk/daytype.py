@@ -117,7 +117,7 @@ class DayType:
             return None
         chg = (n945 / prev - 1) * 100
         typ = day_type(chg, self.p["day_threshold_pct"])
-        self.st.update(type=typ, nifty_chg=round(chg, 3), nifty_945=n945, nifty_prev_close=prev, bases={})
+        self.st.update(type=typ, nifty_chg=round(chg, 4), nifty_945=n945, nifty_prev_close=prev, bases={})
         self._save_bases()
         self.bot.state.status_reason = f"{typ} day · Nifty {chg:+.2f}% at {base}"
         self._save()

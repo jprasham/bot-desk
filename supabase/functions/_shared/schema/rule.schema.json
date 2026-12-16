@@ -112,9 +112,8 @@
         "kill_switch_pct": { "type": "number", "exclusiveMinimum": 0 },
         "max_positions": { "type": "integer", "minimum": 1 },
         "max_per_sector": { "type": "integer", "minimum": 1 },
-        "exclusions": { "type": "object", "additionalProperties": false, "required": ["results_today", "results_prev_session", "corporate_action_sessions"],
-                        "properties": { "results_today": { "type": "boolean" }, "results_prev_session": { "type": "boolean" },
-                                        "corporate_action_sessions": { "type": "integer", "minimum": 0 } } }
+        "exclusions": { "type": "object", "additionalProperties": false, "required": ["results_today", "results_prev_session"],
+                        "properties": { "results_today": { "type": "boolean" }, "results_prev_session": { "type": "boolean" } } }
       }
     },
     "day_type": {

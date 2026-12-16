@@ -72,14 +72,20 @@ def warm_history(fy, eng: Engine, cfg: dict, day: str) -> None:
             time.sleep(1.3)
 
 
-def warm_5m(fy, eng: Engine, cfg: dict, day: str) -> None:
-    """5-minute history for polled symbols whose bots read chg_since / rel_volume_session
-    (20-day volume profile; prices before the anchor time when the run starts late)."""
+def warm_5m_symbols(eng: Engine) -> set[str]:
     want = set()
     for b in eng.bots.values():
         text = str(b.rule)
         if "rel_volume_session" in text or "chg_since" in text or b.rule.get("mode") in ("day_type", "orb"):
-            want |= {s for t in b.targets for s in [t.spot, *(c.symbol for c in t.contracts)]} & eng.polled
+            want |= {s for t in b.targets for s in [t.spot, *(c.symbol for c in t.contracts)] if s}
+    return want
+
+
+def warm_5m(fy, eng: Engine, cfg: dict, day: str) -> None:
+    """5-minute history for the stocks of bots that read chg_since / rel_volume_session (20-day volume profile;
+    prices before the anchor time when the run starts late) — streamed or polled: ORB streams some of the same
+    stocks, and relative volume reads only this history."""
+    want = warm_5m_symbols(eng)
     if not want:
         return
     lim = cfg["fyers"]["limits"][cfg["fyers"]["plan"]]
@@ -166,7 +172,7 @@ def ensure_prior(cfg: dict, store, fy, day: str, beat) -> None:
         prev_s, missing = prev.isoformat(), []
         for s in bots:
             got = store.load_prior(day) if s["rule"]["mode"] == "day_type" else store.load_orb_setups(s["strategy_id"], day)
-            if not got or got["as_of"] < prev_s or (s["rule"]["mode"] == "orb" and not store.load_sessions(got["as_of"])):
+            if not got or got["as_of"] < prev_s:
                 missing.append(f"{s['name']} (latest: {got['as_of'] if got else 'none'})")
         if not missing:
             return

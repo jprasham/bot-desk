@@ -18,7 +18,6 @@ T = lambda h, m, s=0: DAY + h * 3600 + m * 60 + s  # noqa: E731
 NIFTY, BANK, IT = "NSE:NIFTY50-INDEX", "NSE:NIFTYBANK-INDEX", "NSE:NIFTYIT-INDEX"
 REPO = Path(__file__).resolve().parents[2]
 SECTOR = {"AAA": BANK, "BBB": BANK, "CCC": BANK, "DDD": IT, "EEE": IT}
-SESSIONS = [f"2026-11-{d:02d}" for d in (17, 18, 19, 20, 23, 24, 25, 26, 27, 30)]
 
 
 def rule():
@@ -29,7 +28,7 @@ def setup_row(res=1000.0, sup=990.0, atr=30.0, days=5):
     return {"days": days, "resistance": res, "support": sup, "atr": atr, "k": 1.5}
 
 
-def make_store(setups=None, results=frozenset(), prev_results=frozenset(), corp=(), controls=None):
+def make_store(setups=None, results=frozenset(), prev_results=frozenset(), controls=None):
     inst = []
     for s in SECTOR:
         inst += [{"symbol": f"NSE:{s}26DECFUT", "underlying": s, "exchange": "NSE", "type": "future", "expiry": "2026-12-29", "lot_size": 500},
@@ -39,8 +38,6 @@ def make_store(setups=None, results=frozenset(), prev_results=frozenset(), corp=
                      instruments=inst, sector_map=dict(SECTOR), ban_list=set(), results=None if results is None else set(results))
     st.orb[(PREV, "orb")] = setups if setups is not None else {"AAA": setup_row()}
     st.results_by_day[PREV] = None if prev_results is None else set(prev_results)
-    st.corp_actions = None if corp is None else list(corp)
-    st.sessions[PREV] = list(SESSIONS)
     return st
 
 
@@ -209,20 +206,18 @@ def test_market_filter_waits_for_nifty_above_its_open():
 
 
 # ---------------------------------------------------------------- exclusions and data errors
-def test_exclusions_results_today_previous_session_and_corporate_actions():
-    setups = {u: setup_row() for u in ("AAA", "BBB", "CCC", "DDD")}
-    s = make_store(setups, results={"AAA"}, prev_results={"BBB"}, corp=[("CCC", "2026-11-25", "Bonus 1:1"), ("DDD", "2026-11-10", "Bonus 1:1")])
+def test_exclusions_results_today_and_previous_session():
+    setups = {u: setup_row() for u in ("AAA", "BBB", "CCC")}
+    s = make_store(setups, results={"AAA"}, prev_results={"BBB"})
     started(s)
     d = day(s)
-    assert d["excluded"]["AAA"] == "results today" and d["excluded"]["BBB"] == f"results on {PREV}"
-    assert d["excluded"]["CCC"].startswith("Bonus 1:1 (ex 2026-11-25)")
-    assert set(d["watch"]) == {"DDD"}                 # 10 Nov is before the last 8 sessions (from 19 Nov)
+    assert d["excluded"] == {"AAA": "results today", "BBB": f"results on {PREV}"}
+    assert set(d["watch"]) == {"CCC"}
 
 
-def test_no_results_calendar_or_corporate_actions_means_no_entries_and_an_error():
+def test_no_results_calendar_means_no_entries_and_an_error():
     for kw, msg in (({"results": None}, "today's results calendar isn't loaded"),
-                    ({"prev_results": None}, "previous session"),
-                    ({"corp": None}, "corporate actions")):
+                    ({"prev_results": None}, "previous session")):
         s = make_store(**kw)
         e = started(s)
         run(e, T(9, 10), T(9, 41), lambda t: prices(t, AAA=lambda t: opening(t, after=lambda t: 1016.0)))
@@ -332,14 +327,3 @@ def test_watch_list_overflowing_the_stream_gets_candles_from_history_then_only_a
     assert d["pending"] == []
     # after the check only armed setups stream (room 5: Nifty + sector indices take 3, so 2 of the 4 armed)
     assert {x for x in e.subscribed if x.endswith("-EQ")} <= {f"NSE:{u}-EQ" for u in d["armed"]}
-
-
-def test_parse_corporate_actions_keeps_splits_bonuses_rights():
-    from botdesk.reference import parse_corporate_actions
-    rows = [{"symbol": "aaa", "subject": "Bonus 1:1", "exDate": "25-Nov-2026"},
-            {"symbol": "BBB", "subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share", "exDate": "20-Nov-2026"},
-            {"symbol": "CCC", "subject": "Rights 1:5 @ Premium Rs 90/-", "exDate": "19-Nov-2026"},
-            {"symbol": "DDD", "subject": "Interim Dividend - Rs 5 Per Share", "exDate": "19-Nov-2026"},
-            {"symbol": "EEE", "subject": "Bonus 1:1", "exDate": "-"}]
-    pat = config.load()["reference"]["corporate_actions"]["purpose_regex"]
-    assert [(s, d) for s, d, _ in parse_corporate_actions(rows, pat)] == [("AAA", "2026-11-25"), ("BBB", "2026-11-20"), ("CCC", "2026-11-19")]

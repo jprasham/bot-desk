@@ -163,7 +163,6 @@ def run(cfg: dict, store, fy, log=print, beat=None) -> dict:
     rows, summary = compute(cfg, stocks, sector_of, members, daily)
     summary["history_errors"] = errors[:20]
     summary["index_sessions"] = {s: len(daily.get(s, [])) for s in list(members) + [nifty]}
-    summary["sessions"] = [r[0] for r in daily[nifty][-15:]]          # recent session dates (ORB corporate-action window)
     summary["orb"] = orb_setups(store, stocks, daily, as_of, log)
     store._insert("prior_scores", [{"as_of": as_of, "symbol": r["symbol"], "prior": r["prior"], "detail": r["detail"]} for r in rows],
                   upsert_on="as_of,symbol")

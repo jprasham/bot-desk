@@ -6,7 +6,7 @@ import csv
 import io
 import re
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import requests
 
@@ -79,37 +79,6 @@ def parse_ban_csv(text: str) -> set[str]:
     return out
 
 
-def parse_corporate_actions(rows: list, purpose_regex: str) -> list[tuple[str, str, str]]:
-    """NSE corporate-actions rows -> (symbol, ISO ex-date, subject) for splits / bonuses / rights."""
-    pat = re.compile(purpose_regex)
-    out, seen = [], set()
-    for r in rows or []:
-        subj, ex = (r.get("subject") or r.get("purpose") or "").strip(), r.get("exDate") or r.get("ex_date")
-        if not r.get("symbol") or not ex or not pat.search(subj):
-            continue
-        try:
-            day = datetime.strptime(str(ex).strip(), "%d-%b-%Y").date().isoformat()
-        except ValueError:
-            continue
-        key = (str(r["symbol"]).upper(), day, subj[:200])
-        if key not in seen:
-            seen.add(key)
-            out.append(key)
-    return out
-
-
-def fetch_corporate_actions(cfg: dict, day: str) -> list[tuple[str, str, str]]:
-    """Splits / bonuses / rights from NSE with ex-dates in the last reference.corporate_actions.days_back days."""
-    ca = cfg["reference"]["corporate_actions"]
-    today = date.fromisoformat(day)
-    fmt = lambda d: d.strftime(ca["date_format"])  # noqa: E731
-    r = requests.get(ca["url"], headers={**UA, "Referer": ca["referer"]}, timeout=30,
-                     params={**ca["params"], "from_date": fmt(today - timedelta(days=ca["days_back"])), "to_date": fmt(today)})
-    r.raise_for_status()
-    body = r.json()
-    return parse_corporate_actions(body if isinstance(body, list) else body.get("data", []), ca["purpose_regex"])
-
-
 def parse_results_calendar(rows: list, purpose_regex: str) -> list[tuple[str, str, str]]:
     """NSE event-calendar rows -> (symbol, ISO day, purpose) for results meetings."""
     pat = re.compile(purpose_regex)
@@ -147,7 +116,6 @@ class ReferenceLoader:
         n = self.symbol_masters()
         self.ban_list()
         self.results_calendar()
-        self.corporate_actions()
         self.sectors()
         self.prices()
         return {"instruments": n}
@@ -196,16 +164,6 @@ class ReferenceLoader:
             self.record("results_calendar", True, len(rows), f"today: {', '.join(today) or 'none'}"[:300])
         except Exception as e:
             self.record("results_calendar", False, None, str(e)[:300])
-
-    def corporate_actions(self) -> None:
-        try:
-            rows = fetch_corporate_actions(self.cfg, self.day)
-            if rows:
-                self.store._insert("corporate_actions", [{"symbol": s, "ex_date": d, "purpose": p, "loaded_on": self.day} for s, d, p in rows],
-                                   upsert_on="symbol,ex_date,purpose")
-            self.record("corporate_actions", True, len(rows), (", ".join(f"{s} {d}" for s, d, _ in rows) or "none")[:300])
-        except Exception as e:
-            self.record("corporate_actions", False, None, str(e)[:300])
 
     def sectors(self) -> None:
         seen: dict[str, str] = {}

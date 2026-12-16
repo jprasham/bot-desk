@@ -32,7 +32,7 @@ export interface OrbParams {
   max_gap_atr: number; max_c1_range_atr: number; trigger_tick: number; market_filter: boolean; target_r: number; breakeven_r?: number;
   max_stop_pct: number; risk_pct: number; max_position_pct: number; max_total_notional_pct: number; loss_budget_pct: number;
   kill_switch_pct: number; max_positions: number; max_per_sector: number;
-  exclusions: { results_today: boolean; results_prev_session: boolean; corporate_action_sessions: number };
+  exclusions: { results_today: boolean; results_prev_session: boolean };
 }
 
 /** BOT 3 (rule.mode day_type) — the engine module engine/botdesk/daytype.py reads these. */
@@ -371,7 +371,7 @@ function checkOrb(rule: Rule, text: string, cfg: DeskConfig, uni: Universe, f: F
     ["/orb/max_stop_pct", o.max_stop_pct], ["/orb/risk_pct", o.risk_pct], ["/orb/max_position_pct", o.max_position_pct],
     ["/orb/max_total_notional_pct", o.max_total_notional_pct], ["/orb/loss_budget_pct", o.loss_budget_pct],
     ["/orb/kill_switch_pct", o.kill_switch_pct], ["/orb/max_positions", o.max_positions], ["/orb/max_per_sector", o.max_per_sector],
-    ["/orb/exclusions/corporate_action_sessions", o.exclusions.corporate_action_sessions], ["/size/capital_inr", cap],
+    ["/size/capital_inr", cap],
     ...(rule.limits.per_symbol_per_day ? [["/limits/per_symbol_per_day", rule.limits.per_symbol_per_day] as [string, number]] : []),
   ];
   for (const [path, n] of nums) if (!inText(n, typed)) red("number_not_typed", path, `${path.split("/").pop()} = ${n} isn't in your text`);

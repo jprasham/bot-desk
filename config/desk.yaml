@@ -217,14 +217,6 @@ reference:
     url: https://www.nseindia.com/api/event-calendar
     referer: https://www.nseindia.com/
     purpose_regex: "(?i)financial results"
-  # Split / bonus / rights ex-dates (ORB skips a stock with one in its last sessions). NSE corporate actions.
-  corporate_actions:
-    url: https://www.nseindia.com/api/corporates-corporateActions
-    referer: https://www.nseindia.com/companies-listing/corporate-filings-actions
-    params: { index: equities }
-    date_format: "%d-%m-%Y"          # from_date / to_date
-    days_back: 21                     # calendar days fetched (covers 8+ sessions with holidays)
-    purpose_regex: "(?i)split|sub-division|bonus|rights"
 
 # Fields read from Fyers REST quotes (fy.quotes()["d"][i]["v"]) for polled symbols; same keys as feed_fields.
 quote_fields:

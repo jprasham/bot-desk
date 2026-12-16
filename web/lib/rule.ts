@@ -90,9 +90,8 @@ export function orbLines(r: Any): [string, string][] {
   return [
     ["Setup", `the longest of ${w.map((x) => x.days).join(", ")}-day windows whose high − low ≤ k × ATR(${o.atr_period}) of the ${o.atr_period} days before it ` +
       `(k ${w.map((x) => `${x.k} for ${x.days}d`).join(", ")}) · Resistance = window high, Support = window low · computed each evening`],
-    ["Excluded", [ex.results_today && "results today", ex.results_prev_session && "results in the previous session",
-      ex.corporate_action_sessions && `split / bonus / rights ex-date in the last ${ex.corporate_action_sessions} sessions`].filter(Boolean).join(" · ") +
-      " · no results calendar or corporate actions: no entries that day"],
+    ["Excluded", [ex.results_today && "results today", ex.results_prev_session && "results in the previous session"].filter(Boolean).join(" · ") +
+      " · no results calendar: no entries that day"],
     [`At ${o.check_time}`, `candle 1 (${o.candle_minutes} min from the open) opens above Resistance by at most ${o.max_gap_atr} ATR · its range ≤ ${o.max_c1_range_atr} ATR · ` +
       `the next ${o.confirm_candles} candles close inside it`],
     ["Entry", `stop-buy at candle 1 high + ${o.trigger_tick}, filled at the first trade at or above it${o.market_filter ? " · Nifty above its open" : ""} · ` +
