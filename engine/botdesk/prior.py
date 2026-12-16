@@ -42,7 +42,7 @@ def compute(cfg: dict, stocks: list[str], sector_of: dict[str, str], members: di
     p = cfg["prior"]
     m3, m6, yr = p["sessions"]["m3"], p["sessions"]["m6"], p["sessions"]["year"]
     nifty = cfg["fyers"]["index_symbols"]["nifty"]
-    closes = {s: [c for _, _, c in rows] for s, rows in daily.items()}
+    closes = {s: [r[2] for r in rows] for s, rows in daily.items()}      # rows: (day, high, close[, low])
 
     f_ret = {f: None for f in members}
     for f in members:

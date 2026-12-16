@@ -303,6 +303,17 @@ def test_prior_compute_four_checks():
     assert by["NONE"]["prior"] == 0 and "NONE" in summary["no_history"] and "NONE" in summary["no_sector"]
 
 
+def test_prior_compute_takes_run_rows_with_lows():
+    # prior.run stores (day, high, close, low); the scoring must read the same rows
+    c = copy.deepcopy(config.load())
+    c["prior"]["min_sessions_for_high"] = 10
+    n = c["prior"]["sessions"]["m6"] + 2
+    row = lambda i, base: (f"d{i:03d}", base + i + 1, base + i, base + i - 1)          # noqa: E731
+    d = {s: [row(i, 100) for i in range(n)] for s in ["F1", "F2", "F3", "F4", "F5", NIFTY, "S0", "NSE:AAA-EQ"]}
+    rows, _ = prior.compute(c, ["AAA"], {"AAA": "S0"}, {f: set() for f in ["F1", "F2", "F3", "F4", "F5"]}, d)
+    assert rows[0]["detail"]["near_high"] == 1
+
+
 def test_prior_freshness_and_completed_day():
     from datetime import datetime, timezone
     assert prior.is_fresh("2026-11-27", "2026-11-30", 4) and not prior.is_fresh("2026-11-25", "2026-11-30", 4)
