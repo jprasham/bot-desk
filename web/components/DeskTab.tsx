@@ -35,10 +35,10 @@ export function botPnl(live: Live, bot: string): { now: number | null; series: n
 /** Since the bot started: every closed trade (net of costs) plus what is open now. */
 export function overallPnl(live: Live, bot: string | null): number {
   const keep = bot ? new Set([bot]) : new Set(activeBots(live).map((s) => s.id));
-  const closed = live.trades.filter((t) => keep.has(t.strategy_id)).reduce((a, t) => a + t.net_pnl, 0);
-  const pts = live.pnl.filter((p) => p.bot === (bot ?? "desk"));
-  const open = hasOpen(live, bot ?? "desk") && pts.length ? Number(pts[pts.length - 1].unrealized) : 0;
-  return closed + open;
+  // earlier days' closed trades + Today exactly as the Today tile shows it (open trades: charges already paid count too)
+  const day = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+  const before = live.trades.filter((t) => keep.has(t.strategy_id) && t.session_day < day).reduce((a, t) => a + t.net_pnl, 0);
+  return before + (botPnl(live, bot ?? "desk").now ?? 0);
 }
 
 /** Capital of the bots that are on, and the desk daily loss cap (config: sum of those bots' daily limits, or fixed ₹). */

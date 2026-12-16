@@ -1,7 +1,8 @@
 name: prior-score
 
 # BOT 3 (Day-Type): the evening Prior score per F&O stock. Started at 16:40 IST by pg_cron
-# (dispatch-engine, body {"job":"prior"}); GitHub's own schedule is the backup. Re-running is harmless (upsert).
+# (dispatch-engine, body {"job":"prior"}); if it misses, the next am run computes it before trading.
+# No GitHub schedule: it fired 18 hours late (16 Dec 10:36, mid-session, sharing Fyers' rate limit). Re-running is harmless (upsert).
 on:
   workflow_dispatch:
     inputs:
@@ -9,8 +10,6 @@ on:
         description: "diagnostic only: comma-separated Fyers symbols to show daily history for (nothing stored)"
         required: false
         default: ""
-  schedule:
-    - cron: "23 11 * * 1-5"      # 16:53 IST backup
 
 permissions:
   contents: read
